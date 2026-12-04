@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { eq, like, sql } from "drizzle-orm";
+import { eq, like, or, sql } from "drizzle-orm";
 import pg from "pg";
 import * as schema from "./schema";
 import {
@@ -37,6 +37,40 @@ describeIntegration("repository lifecycle on PostgreSQL", () => {
       await db.delete(schema.repositories).where(eq(schema.repositories.id, repo.id));
     }
     await pool.end();
+  });
+
+  it("只统计和删除当前 watcher 的关系边", async () => {
+    const [owner, other] = await db.insert(schema.users).values([
+      { email: `${PREFIX}edges-owner@example.test`, name: "Edges owner" },
+      { email: `${PREFIX}edges-other@example.test`, name: "Edges other" },
+    ]).returning({ id: schema.users.id });
+    const [shared, related] = await db.insert(schema.repositories).values(
+      ["edges-shared", "edges-related"].map((name, index) => ({
+        githubRepositoryId: `${Date.now()}1${index}`,
+        fullName: PREFIX + name,
+        name,
+        owner: "lifecycle-test",
+        url: "https://github.test/" + PREFIX + name,
+      })),
+    ).returning();
+    await db.insert(schema.userWatchedRepositories).values(
+      [owner, other].flatMap(({ id: userId }) => [shared, related].map((repo) => ({
+        userId, repoId: repo.id, repoFullName: repo.fullName,
+      }))),
+    );
+    const [, , otherEdge] = await db.insert(schema.repoRelationships).values([
+      { userId: owner.id, sourceRepoId: shared.id, targetRepoId: related.id, edgeType: "similarity" },
+      { userId: owner.id, sourceRepoId: related.id, targetRepoId: shared.id, edgeType: "dependency" },
+      { userId: other.id, sourceRepoId: related.id, targetRepoId: shared.id, edgeType: "similarity" },
+    ]).returning();
+
+    await expect(getRepositoryDeleteImpact(db, owner.id, shared.id)).resolves.toMatchObject({ relationships: 2, otherWatchers: 1 });
+    await expect(getRepositoryDeleteImpact(db, other.id, shared.id)).resolves.toMatchObject({ relationships: 1, otherWatchers: 1 });
+    await expect(deleteRepositoryForUser(db, owner.id, shared.id)).resolves.toMatchObject({ repositoryDeleted: false });
+    expect(await db.select().from(schema.repoRelationships).where(or(
+      eq(schema.repoRelationships.sourceRepoId, shared.id),
+      eq(schema.repoRelationships.targetRepoId, shared.id),
+    ))).toEqual([otherEdge]);
   });
 
   it("按用户归档/恢复，并在最后一个 watcher 删除时清理共享事实", async () => {

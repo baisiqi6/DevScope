@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { router, publicProcedure } from "../trpc";
+import { router, publicProcedure, authenticatedProcedure } from "../trpc";
 import {
   enqueueRestartableJob,
   getJobByIdempotencyKey,
@@ -15,12 +15,13 @@ import {
   repoGraphSchema,
 } from "@devscope/shared";
 import { getOrCreateCurrentUserId } from "../current-user";
+import { resolveRequestUserId } from "../context";
 
 export const graphRouter = router({
-  getRepoGraph: publicProcedure
+  getRepoGraph: authenticatedProcedure
     .output(repoGraphSchema)
     .query(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       return getRepoGraphData(ctx.db, userId);
     }),
 

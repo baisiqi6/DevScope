@@ -63,7 +63,7 @@ export async function getRepositoryDeleteImpact(
     countRows(db, repoChunks, eq(repoChunks.repoId, repoId)),
     countRows(db, releases, eq(releases.repoId, repoId)),
     countRows(db, hackernewsItems, eq(hackernewsItems.repoId, repoId)),
-    countRows(db, repoRelationships, sql`(${repoRelationships.sourceRepoId} = ${repoId} OR ${repoRelationships.targetRepoId} = ${repoId})`),
+    countRows(db, repoRelationships, sql`${orRepo(repoId)} AND ${repoRelationships.userId} = ${userId}`),
     countRows(db, repositoryTechnologyStacks, eq(repositoryTechnologyStacks.repositoryId, repoId)),
     countRows(db, userWatchedRepositories, sql`${userWatchedRepositories.repoId} = ${repoId} AND ${userWatchedRepositories.userId} <> ${userId}`),
   ]);
@@ -141,6 +141,7 @@ export async function deleteRepositoryForUser(
       ));
 
     if (otherWatchers > 0) {
+      await tx.delete(repoRelationships).where(and(eq(repoRelationships.userId, userId), orRepo(repoId)));
       return { success: true, repoId, isArchived: false, repositoryDeleted: false };
     }
 
@@ -155,5 +156,5 @@ export async function deleteRepositoryForUser(
 }
 
 function orRepo(repoId: number) {
-  return sql`${repoRelationships.sourceRepoId} = ${repoId} OR ${repoRelationships.targetRepoId} = ${repoId}`;
+  return sql`(${repoRelationships.sourceRepoId} = ${repoId} OR ${repoRelationships.targetRepoId} = ${repoId})`;
 }

@@ -1,14 +1,16 @@
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
-import { resolveActiveSession, type Db } from "@devscope/db";
+import type { Db } from "@devscope/db";
 import { TRPCError, getTRPCErrorFromUnknown } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
 import {
+  hasClaimedRequestUserId,
   hasSessionCookie,
   isAuthorizedWrite,
   readRequestSession,
   registerAuthRoutes,
+  touchRequestSession,
   type InviteBetaConfig,
   type InviteBetaOptions,
 } from "./auth-routes";
@@ -21,7 +23,7 @@ import { registerWorkflowStatusRoute } from "./routes/workflow-status";
 import { parseTRPCQueryInput, unwrapTRPCInput } from "./trpc-input";
 import { fastifyOptions } from "./server-options";
 
-type ApiAppOptions = { mode: "single-user"; db: Db } | ({ mode: "invite-beta-slice1" } & InviteBetaOptions);
+type ApiAppOptions = { mode: "single-user"; db: Db } | ({ mode: "invite-beta" } & InviteBetaOptions);
 
 function createSingleUserTRPCHandler(db: Db) {
   return async (req: any, reply: any) => {
@@ -128,16 +130,120 @@ function createSingleUserTRPCHandler(db: Db) {
   };
 }
 
-const sliceProcedures = {
-  health: { kind: "query", auth: "anonymous" },
-  getRepositories: { kind: "query", auth: "authenticated" },
-  updateRepoNote: { kind: "mutation", auth: "authenticated" },
+const anonymousQuery = { status: "admitted", kind: "query", auth: "anonymous" } as const;
+const authenticatedQuery = { status: "admitted", kind: "query", auth: "authenticated" } as const;
+const authenticatedMutation = { status: "admitted", kind: "mutation", auth: "authenticated" } as const;
+const disabled = { status: "disabled", reason: "disabled" } as const;
+const deferredExternalIO = { status: "disabled", reason: "deferred_external_io" } as const;
+const deferredWorkerJob = { status: "disabled", reason: "deferred_worker_job" } as const;
+const systemAdminOnly = { status: "disabled", reason: "system_admin_only" } as const;
+
+export const inviteBetaRouteRegistry = {
+  health: anonymousQuery,
+
+  getRepositories: authenticatedQuery,
+  getRepository: authenticatedQuery,
+  getReleases: authenticatedQuery,
+  getRepositoryDeleteImpact: authenticatedQuery,
+  getRepositoryHealthReports: authenticatedQuery,
+  getAnalysisStatus: authenticatedQuery,
+  getHealthReport: authenticatedQuery,
+  getEmbeddingStatus: authenticatedQuery,
+
+  updateRepoNote: authenticatedMutation,
+  archiveRepository: authenticatedMutation,
+  unarchiveRepository: authenticatedMutation,
+  deleteRepository: authenticatedMutation,
+  syncEmbeddingStatus: authenticatedMutation,
+
+  "groups.getAll": authenticatedQuery,
+  "groups.getTree": authenticatedQuery,
+  "groups.getAggregateWithMembers": authenticatedQuery,
+  "groups.getWithMembers": authenticatedQuery,
+
+  "groups.create": authenticatedMutation,
+  "groups.move": authenticatedMutation,
+  "groups.update": authenticatedMutation,
+  "groups.delete": authenticatedMutation,
+  "groups.reorder": authenticatedMutation,
+  "groups.reorderSiblings": authenticatedMutation,
+
+  "groupMembers.add": authenticatedMutation,
+  "groupMembers.remove": authenticatedMutation,
+  "groupMembers.move": authenticatedMutation,
+  "groupMembers.reorder": authenticatedMutation,
+  "groupMembers.batchAdd": authenticatedMutation,
+
+  "groupsQuery.getRepoGroups": authenticatedQuery,
+  "groupsQuery.getUngroupedRepos": authenticatedQuery,
+  "groupsQuery.searchGroups": authenticatedQuery,
+
+  "externalResources.list": authenticatedQuery,
+  "externalResources.get": authenticatedQuery,
+  "externalResources.getContentStatus": authenticatedQuery,
+  "externalResources.readContent": authenticatedQuery,
+
+  "externalResources.save": authenticatedMutation,
+  "externalResources.update": authenticatedMutation,
+  "externalResources.remove": authenticatedMutation,
+  "externalResources.enableContent": authenticatedMutation,
+
+  "externalResourceGroups.list": authenticatedQuery,
+  "externalResourceGroups.members": authenticatedQuery,
+
+  "externalResourceGroups.create": authenticatedMutation,
+  "externalResourceGroups.add": authenticatedMutation,
+  "externalResourceGroups.remove": authenticatedMutation,
+
+  "graph.getRepoGraph": authenticatedQuery,
+  "discovery.getTrending": authenticatedQuery,
+  "discovery.getRadar": authenticatedQuery,
+
+  greet: disabled,
+
+  getFollowing: deferredExternalIO,
+  getRepositoryStats: deferredExternalIO,
+  collectRepository: deferredExternalIO,
+  analyzeRepository: deferredExternalIO,
+  semanticSearch: deferredExternalIO,
+
+  startHealthAnalysis: deferredWorkerJob,
+  "externalResources.requestContent": deferredWorkerJob,
+  "graph.startRebuildGraph": deferredWorkerJob,
+  "graph.getRebuildGraphStatus": deferredWorkerJob,
+  "discovery.startRadarSync": deferredWorkerJob,
+  "discovery.getRadarSyncStatus": deferredWorkerJob,
+  "discovery.startTrendingSync": deferredWorkerJob,
+  "discovery.getTrendingSyncStatus": deferredWorkerJob,
+
+  "discovery.startRepositoryIdentityBackfill": systemAdminOnly,
+  "discovery.getRepositoryIdentityBackfillStatus": systemAdminOnly,
 } as const;
 
-type SliceProcedure = keyof typeof sliceProcedures;
+type RouteRegistry = typeof inviteBetaRouteRegistry;
+type AdmittedBetaProcedure = {
+  [Path in keyof RouteRegistry]: RouteRegistry[Path]["status"] extends "admitted" ? Path : never;
+}[keyof RouteRegistry];
 
-function isSliceProcedure(path: string): path is SliceProcedure {
-  return Object.hasOwn(sliceProcedures, path);
+const betaProcedurePath = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+
+function isAdmittedBetaProcedure(path: string): path is AdmittedBetaProcedure {
+  return Object.hasOwn(inviteBetaRouteRegistry, path) &&
+    inviteBetaRouteRegistry[path as keyof RouteRegistry].status === "admitted";
+}
+
+function resolveCallerProcedure(caller: ReturnType<typeof appRouter.createCaller>, path: AdmittedBetaProcedure) {
+  const [name, nested] = path.split(".", 2);
+  // tRPC's caller is a proxy. Check own properties on the router record before indexing it.
+  const routes: Record<string, object> = appRouter._def.record;
+  if (!Object.hasOwn(routes, name) || (nested && !Object.hasOwn(routes[name], nested))) {
+    throw new TRPCError({ code: "FORBIDDEN" });
+  }
+
+  const entries = caller as unknown as Record<string, unknown>;
+  return (nested
+    ? (entries[name] as Record<string, unknown>)[nested]
+    : entries[name]) as (input: unknown) => Promise<unknown>;
 }
 
 function hasClaimedUserId(input: unknown): boolean {
@@ -148,7 +254,14 @@ function readSliceInputs(req: FastifyRequest, rawInput: unknown, count: number, 
   const input: unknown = req.method === "GET" && rawInput !== undefined
     ? JSON.parse(typeof rawInput === "string" ? rawInput : "")
     : req.body;
-  if (batch && Array.isArray(input)) return input;
+  if (batch && Array.isArray(input)) {
+    // Array items can carry a single-input wrapper, never a second set of batch indices.
+    if (input.some((item: unknown) => typeof item === "object" && item !== null &&
+      Object.keys(item).some((key) => /^\d+$/.test(key) && key !== "0"))) {
+      throw new TRPCError({ code: "BAD_REQUEST" });
+    }
+    return input.map((item) => unwrapTRPCInput(item));
+  }
 
   if (typeof input === "object" && input !== null && Object.keys(input).some((key) => /^\d+$/.test(key))) {
     const indexed = input as Record<string, unknown>;
@@ -166,7 +279,8 @@ function sliceError(error: unknown) {
     BAD_REQUEST: "Invalid request",
     UNAUTHORIZED: "Authentication required",
     FORBIDDEN: "Forbidden",
-    NOT_FOUND: "Repository not found",
+    NOT_FOUND: "Resource not found",
+    CONFLICT: "Conflict",
     METHOD_NOT_SUPPORTED: "Method not allowed",
   };
   return {
@@ -178,9 +292,9 @@ function sliceError(error: unknown) {
   };
 }
 
-function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
+function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) {
   const admitted = new WeakMap<FastifyRequest, {
-    paths: SliceProcedure[];
+    paths: AdmittedBetaProcedure[];
     kind: "query" | "mutation";
     needsSession: boolean;
   }>();
@@ -190,27 +304,27 @@ function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
       onRequest: async (req, reply) => {
         const { path } = req.params as { path?: string };
         const paths = (path ?? "").split(",");
-        if (paths.some((name) => !name)) {
+        if (paths.some((name) => !betaProcedurePath.test(name))) {
           await reply.code(400).send(sliceError(new TRPCError({ code: "BAD_REQUEST" })));
           return;
         }
-        if (!paths.every(isSliceProcedure)) {
+        if (!paths.every(isAdmittedBetaProcedure)) {
           await reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
           return;
         }
         const kind = req.method === "GET" ? "query" : req.method === "POST" ? "mutation" : null;
-        if (!kind || paths.some((name) => sliceProcedures[name].kind !== kind)) {
+        if (!kind || paths.some((name) => inviteBetaRouteRegistry[name].kind !== kind)) {
           await reply.code(405).send(sliceError(new TRPCError({ code: "METHOD_NOT_SUPPORTED" })));
           return;
         }
 
-        const needsSession = paths.some((name) => sliceProcedures[name].auth === "authenticated");
+        const needsSession = paths.some((name) => inviteBetaRouteRegistry[name].auth === "authenticated");
         if (needsSession && !hasSessionCookie(req)) {
           await reply.code(401).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
           return;
         }
         if ((kind === "mutation" && req.headers.origin !== config.origin) ||
-            Object.hasOwn(req.headers, "x-user-id") || Object.hasOwn(req.query as object, "userId")) {
+            hasClaimedRequestUserId(req)) {
           await reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
           return;
         }
@@ -242,7 +356,7 @@ function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
         db: config.db,
         req,
         res: reply,
-        authMode: "invite-beta-slice1",
+        authMode: "invite-beta",
         principal: active?.principal ?? null,
       });
       const results = [];
@@ -250,10 +364,10 @@ function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
       for (const [index, path] of paths.entries()) {
         try {
           // Each procedure validates the transported input against its own schema.
-          const procedure = caller[path] as (input: unknown) => Promise<unknown>;
+          const procedure = resolveCallerProcedure(caller, path);
           const data = await procedure(inputs[index]);
           results.push({ result: { data } });
-          usedSession ||= sliceProcedures[path].auth === "authenticated";
+          usedSession ||= inviteBetaRouteRegistry[path].auth === "authenticated";
         } catch (error) {
           const formatted = sliceError(error);
           if (!batch) return reply.code(formatted.error.data.httpStatus).send(formatted);
@@ -262,11 +376,7 @@ function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
       }
       if (active && usedSession) {
         // Idle expiry slides only after successful use. A failed touch must not hide a committed mutation.
-        await resolveActiveSession(config.db, {
-          pepper: config.sessionPepper,
-          sessionToken: active.sessionToken,
-          now: config.now(),
-        }).catch(() => undefined);
+        await touchRequestSession(config, active.sessionToken);
       }
       return reply.send(batch ? results : results[0]);
     });
@@ -327,6 +437,10 @@ export function buildApiApp(options: ApiAppOptions): FastifyInstance {
     return reply.code(500).send({ error: "INTERNAL_SERVER_ERROR" });
   });
   registerAuthRoutes(app, config);
-  registerSliceTRPC(app, config);
+  registerInviteBetaTRPC(app, config);
+  void app.register(async (server) => {
+    await registerReportsRoutes(server, { inviteBeta: config });
+    await registerWorkflowStatusRoute(server, { inviteBeta: config });
+  });
   return app;
 }

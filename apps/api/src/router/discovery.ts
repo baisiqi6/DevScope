@@ -18,8 +18,9 @@ import {
   repositoryIdentityBackfillJobPayloadSchema,
   repositoryIdentityBackfillJobResultSchema,
 } from "@devscope/db";
-import { router, publicProcedure } from "../trpc";
+import { router, publicProcedure, authenticatedProcedure } from "../trpc";
 import { getOrCreateCurrentUserId } from "../current-user";
+import { resolveRequestUserId } from "../context";
 
 const periodSchema = z.enum(["daily", "weekly", "monthly"]);
 
@@ -125,7 +126,7 @@ export const discoveryRouter = router({
       };
     }),
 
-  getTrending: publicProcedure
+  getTrending: authenticatedProcedure
     .input(z.object({
       period: periodSchema.default("daily"),
       language: z.string().regex(/^(all|[a-z0-9+.#-]+)$/).default("all"),
@@ -157,10 +158,10 @@ export const discoveryRouter = router({
       };
     }),
 
-  getRadar: publicProcedure
+  getRadar: authenticatedProcedure
     .input(z.object({ limit: z.number().int().min(1).max(100).default(50) }).default({}))
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const candidates = await listRadarCandidates(ctx.db, userId, input.limit);
       return candidates.map((candidate) => ({
         id: candidate.id,

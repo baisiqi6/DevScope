@@ -142,7 +142,7 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
     authorizations.clear();
     exchangedTokens.clear();
     vi.clearAllMocks();
-    app = buildApiApp({ mode: "invite-beta-slice1", db, origin, sessionPepper: pepper, oauthCallbackUrl: callbackUrl,
+    app = buildApiApp({ mode: "invite-beta", db, origin, sessionPepper: pepper, oauthCallbackUrl: callbackUrl,
       oauthProvider: provider, now });
   });
 
@@ -532,7 +532,7 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
         const cross = await app.inject({ method: "POST", url: alias + "/updateRepoNote",
           headers: writeHeaders(login), payload: { repoId: foreign.id, note: "cross-owner write" } });
         expect(cross.statusCode).toBe(404);
-        expect(cross.json()).toMatchObject({ error: { message: "Repository not found", data: { code: "NOT_FOUND" } } });
+        expect(cross.json()).toMatchObject({ error: { message: "Resource not found", data: { code: "NOT_FOUND" } } });
         expect(cross.body).not.toMatch(/"stack"|owner|cross-owner write/);
         expect(await watchedRows()).toEqual(after);
       }
@@ -651,7 +651,7 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
     } });
     expect(mixed.statusCode).toBe(200);
     expect(mixed.json()).toEqual([
-      { error: { code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 }, message: "Repository not found" } },
+      { error: { code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 }, message: "Resource not found" } },
       { result: { data: { success: true } } },
     ]);
     const written = await watchedRows();
@@ -681,10 +681,10 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
       [{ url: url("") }, 400],
       [{ url: url("health,,getRepositories"), headers }, 400],
       [{ url: url("greet"), headers }, 403],
-      [{ url: url("groups.getAll"), headers }, 403],
+      [{ url: url("graph.getRebuildGraphStatus"), headers }, 403],
       [{ url: url("getRepositories,greet?batch=1"), headers }, 403],
-      [{ method: "POST", url: url("deleteRepository"), headers, payload: mutation }, 403],
-      [{ method: "POST", url: url("updateRepoNote,deleteRepository?batch=1"), headers, payload }, 403],
+      [{ method: "POST", url: url("externalResources.requestContent"), headers, payload: mutation }, 403],
+      [{ method: "POST", url: url("updateRepoNote,externalResources.requestContent?batch=1"), headers, payload }, 403],
       [{ method: "POST", url: url("health"), headers, payload: {} }, 405],
       [{ method: "POST", url: url("getRepositories,health?batch=1"), headers, payload }, 405],
       [{ url: url("updateRepoNote"), headers }, 405],
@@ -739,8 +739,6 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
       ["GET", "/docs"],
       ["GET", "/api/endpoints"],
       ["POST", "/api/agent/workflow/stream"],
-      ["GET", "/api/workflow/status/exec-1"],
-      ["GET", "/api/reports/exec-1"],
     ] as const) {
       const res = await app.inject({ method, url, headers: writeHeaders(a) });
       expect(res.statusCode).toBe(404);
@@ -752,5 +750,9 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
       expect(response.headers["access-control-allow-credentials"]).toBeUndefined();
     }
     expect(queries.slice(before)).toEqual([]);
+    for (const url of ["/api/workflow/status/exec-1", "/api/reports/exec-1"]) {
+      expect((await app.inject({ url, headers: writeHeaders(a) })).statusCode).toBe(404);
+    }
+    expect(queries.length).toBeGreaterThan(before);
   });
 });

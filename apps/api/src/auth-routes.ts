@@ -61,7 +61,7 @@ function readCookie(req: FastifyRequest, name: string): string | undefined {
   if (matches?.length !== 1) return undefined;
 
   const token = matches[0].slice(prefix.length);
-  return token.length === 43 && /^[a-z0-9_-]+$/i.test(token) ? token : undefined;
+  return token.length >= 32 && token.length <= 128 && /^[a-z0-9_-]+$/i.test(token) ? token : undefined;
 }
 
 export function hasSessionCookie(req: FastifyRequest): boolean {
@@ -100,10 +100,24 @@ export async function readRequestSession(req: FastifyRequest, config: InviteBeta
     kind: "user",
     userId: active.user.id,
     role: active.user.role,
+    name: active.user.name,
     sessionId: active.session.id,
     csrfTokenHash: active.session.csrfTokenHash,
   };
   return { principal, sessionToken };
+}
+
+export async function touchRequestSession(config: InviteBetaConfig, sessionToken: string) {
+  await resolveActiveSession(config.db, {
+    pepper: config.sessionPepper,
+    sessionToken,
+    now: config.now(),
+    touch: true,
+  }).catch(() => undefined);
+}
+
+export function hasClaimedRequestUserId(req: FastifyRequest): boolean {
+  return Object.hasOwn(req.headers, "x-user-id") || Object.hasOwn(req.query as object, "userId");
 }
 
 export function isAuthorizedWrite(req: FastifyRequest, config: InviteBetaConfig, principal: SessionPrincipal): boolean {
@@ -119,6 +133,17 @@ function requireMethod(method: "GET" | "POST") {
     }
   };
 }
+
+export const inviteBetaReadPreflight = [
+  requireMethod("GET"),
+  async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!hasSessionCookie(req)) {
+      await reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+    } else if (hasClaimedRequestUserId(req)) {
+      await reply.code(403).send({ error: "FORBIDDEN" });
+    }
+  },
+];
 
 export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfig) {
   const { db, sessionPepper: pepper, oauthProvider, oauthCallbackUrl, now } = config;
@@ -222,6 +247,14 @@ export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfi
       }
       return reply.code(401).send({ error: "OAUTH_LOGIN_FAILED" });
     }
+  });
+
+  app.all("/api/auth/me", { onRequest: inviteBetaReadPreflight }, async (req, reply) => {
+    const active = await readRequestSession(req, config);
+    if (!active) return reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+
+    const { userId: id, role, name } = active.principal;
+    return reply.send({ authenticated: true, user: { id, role, name } });
   });
 
   app.all("/api/auth/logout", { onRequest: requireMethod("POST") }, async (req, reply) => {

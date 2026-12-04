@@ -1,6 +1,7 @@
-import type { Db } from "@devscope/db";
+import { repositoryGroups, sessions, type Db } from "@devscope/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApiApp } from "./app";
+import { buildApiApp, inviteBetaRouteRegistry } from "./app";
+import { appRouter } from "./router";
 
 vi.mock("./env", () => { throw new Error("App assembly must not load the process environment"); });
 
@@ -11,7 +12,7 @@ const db = new Proxy({} as Db, {
   },
 });
 const options = {
-  mode: "invite-beta-slice1",
+  mode: "invite-beta",
   db,
   origin,
   sessionPepper: "synthetic-unit-test-pepper",
@@ -88,6 +89,103 @@ describe("API app assembly", () => {
       expect(options.oauthProvider.buildAuthorizeUrl).not.toHaveBeenCalled();
       expect(options.oauthProvider.exchangeCode).not.toHaveBeenCalled();
       expect(options.oauthProvider.fetchViewer).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("invite beta route registry", () => {
+  it("classifies every registered procedure and rejects every disabled route before DB access", async () => {
+    // The runtime procedure registry is flat, while tRPC types it as a nested record.
+    const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: string } }>;
+    expect(Object.keys(inviteBetaRouteRegistry).sort()).toEqual(Object.keys(procedures).sort());
+
+    const app = buildApiApp(options);
+    try {
+      for (const [path, entry] of Object.entries(inviteBetaRouteRegistry)) {
+        if (entry.status === "admitted") {
+          expect(entry.kind, path).toBe(procedures[path]._def.type);
+          continue;
+        }
+        expect(entry.status, path).toBe("disabled");
+        for (const prefix of ["/trpc", "/api/trpc"]) {
+          for (const method of ["GET", "POST"] as const) {
+            const response = await app.inject({
+              method, url: prefix + "/" + path,
+              headers: { origin, cookie: "devscope_session=" + "a".repeat(43) },
+            });
+            expect(response.statusCode, method + " " + prefix + "/" + path).toBe(403);
+          }
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("dispatches nested array batches with wrapped inputs through either alias", async () => {
+    const user = { id: 42, role: "member", name: "Synthetic" };
+    const session = { id: 12, csrfTokenHash: "synthetic-test-hash" };
+    const orderBy = vi.fn().mockResolvedValue([{ id: 7, name: "Owned group" }]);
+    const select = vi.fn(() => ({
+      from(table: unknown) {
+        if (table === sessions) return { innerJoin: () => ({ where: async () => [{ user, session }] }) };
+        if (table === repositoryGroups) return { where: () => ({ orderBy }) };
+        throw new Error("Unexpected table");
+      },
+    }));
+    const app = buildApiApp({ ...options, db: { select } as unknown as Db });
+    const cookie = "devscope_session=" + "a".repeat(43);
+    try {
+      for (const prefix of ["/trpc", "/api/trpc"]) {
+        const url = prefix + "/health,groupsQuery.searchGroups";
+        const input = encodeURIComponent(JSON.stringify([{}, { input: { query: "Owned" } }]));
+        const response = await app.inject({ url: url + "?input=" + input, headers: { cookie } });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject([
+          { result: { data: { status: "ok" } } },
+          { result: { data: [{ id: 7, name: "Owned group" }] } },
+        ]);
+        orderBy.mockClear();
+        const forged = encodeURIComponent(JSON.stringify([{}, { json: { query: "Owned", userId: 8 } }]));
+        expect((await app.inject({ url: url + "?input=" + forged, headers: { cookie } })).statusCode).toBe(403);
+        expect(orderBy).not.toHaveBeenCalled();
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("preflights session discovery and direct reads before accessing the DB", async () => {
+    const app = buildApiApp(options);
+    const cookie = "devscope_session=" + "a".repeat(32);
+    try {
+      for (const url of ["/api/auth/me", "/api/workflow/status/exec-1", "/api/reports/exec-1"]) {
+        const wrongMethod = await app.inject({ method: "POST", url, headers: { cookie } });
+        expect(wrongMethod.statusCode).toBe(405);
+        expect(wrongMethod.headers.allow).toBe("GET");
+        const missing = await app.inject(url);
+        expect(missing.statusCode).toBe(401);
+        expect(missing.json()).toEqual({ error: "AUTHENTICATION_REQUIRED" });
+        expect(missing.headers["cache-control"]).toBe("no-store");
+        for (const invalid of ["a".repeat(31), "a".repeat(129), "a".repeat(31) + "!"]) {
+          expect((await app.inject({ url, headers: { cookie: "devscope_session=" + invalid } })).statusCode)
+            .toBe(401);
+        }
+        expect((await app.inject({ url, headers: { cookie, "x-user-id": "2" } })).statusCode).toBe(403);
+        expect((await app.inject({ url: url + "?userId=2", headers: { cookie } })).statusCode).toBe(403);
+      }
+      for (const prefix of ["/api/workflow/status", "/api/reports"]) {
+        for (const id of ["a..b", "..%2Fexec-1"]) {
+          expect((await app.inject({ url: prefix + "/" + id, headers: { cookie } })).statusCode).toBe(400);
+        }
+      }
+      for (const prefix of ["/trpc", "/api/trpc"]) {
+        expect((await app.inject(prefix + "/groups.__proto__")).statusCode).toBe(403);
+        expect((await app.inject(prefix + "/groups.getAll.extra")).statusCode).toBe(400);
+        expect((await app.inject(prefix + "/groups.getAll")).statusCode).toBe(401);
+      }
     } finally {
       await app.close();
     }
