@@ -1,7 +1,7 @@
 {
   "project": "devscope",
   "harness_root": "docs/project-harness",
-  "updated_at": "2026-11-11T03:18:13Z",
+  "updated_at": "2026-12-04",
   "items": [
     {
       "id": "data-correctness-1a-release-id-bigint",
@@ -266,11 +266,11 @@
     {
       "id": "product-6-public-multi-user-hardening",
       "title": "公开多用户产品加固",
-      "status": "todo",
+      "status": "doing",
       "priority": "p2",
-      "owner": null,
-      "selected_in_session": null,
-      "updated_at": "2026-11-11T03:18:13Z",
+      "owner": "antigravity-operator",
+      "selected_in_session": "op-multi-user-slice1",
+      "updated_at": "2026-12-04",
       "dependencies": [
         "data-quality-5-postgres-integration-gates",
         "data-architecture-3c-technology-stack-legacy-cleanup"
@@ -281,8 +281,8 @@
       "verification": "",
       "handoff": "范围决策前不得启动；当前 publicProcedure 不是应用鉴权。",
       "workflow": {
-        "status": "review_approved",
-        "updated_at": "2026-11-11T03:18:13Z",
+        "status": "running",
+        "updated_at": "2026-12-04",
         "branch": "codex/product-6-public-multi-user-hardening"
       },
       "review": {
@@ -299,15 +299,15 @@
       "plan_path": "docs/project-harness/tasks/product-6-public-multi-user-hardening/plan.md",
       "artifacts": {
         "branch": "codex/product-6-public-multi-user-hardening",
-        "review_packet": "docs/project-harness/current/review-packet.md"
+        "review_packet": "docs/project-harness/current/review-packet.md",
+        "plan": "docs/project-harness/tasks/product-6-public-multi-user-hardening/plan.md"
       },
       "lease": {
-        "owner": "codex",
-        "session": "codex-20260829-public-multi-user-hardening",
-        "acquired_at": "2026-08-29T06:06:46Z",
-        "expires_at": "2026-08-29T08:06:46Z",
-        "ttl_minutes": 120,
-        "released_at": "2026-08-29T07:22:20Z"
+        "owner": "antigravity-operator",
+        "session": "op-multi-user-slice1",
+        "acquired_at": "2026-12-04T09:19:04Z",
+        "expires_at": "2026-12-04T11:19:04Z",
+        "ttl_minutes": 120
       }
     },
     {
