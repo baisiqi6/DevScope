@@ -87,6 +87,14 @@ export const externalResourceContentStatusEnum = pgEnum("external_resource_conte
   "failed",
 ]);
 
+export const userRoleEnum = pgEnum("user_role", ["member", "admin"]);
+export const userAccountStatusEnum = pgEnum("user_account_status", [
+  "active",
+  "deletion_requested",
+  "deleting",
+  "deleted",
+]);
+
 // ============================================================================
 // 数据表定义
 // ============================================================================
@@ -98,15 +106,81 @@ export const externalResourceContentStatusEnum = pgEnum("external_resource_conte
 export const users = pgTable("users", {
   /** 用户唯一标识（自增主键） */
   id: serial("id").primaryKey(),
-  /** 用户邮箱地址（唯一索引） */
-  email: text("email").notNull().unique(),
+  /** 可选邮箱，不用于识别 OAuth 账号 */
+  email: text("email").unique(),
   /** 用户显示名称 */
   name: text("name"),
+  role: userRoleEnum("role").default("member").notNull(),
+  accountStatus: userAccountStatusEnum("account_status").default("active").notNull(),
   /** 账号创建时间 */
   createdAt: timestamp("created_at").defaultNow().notNull(),
   /** 最后更新时间 */
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => ({
+  accountStatusIdx: index("users_account_status_idx").on(table.accountStatus),
+}));
+
+export const invitations = pgTable("invitations", {
+  id: serial("id").primaryKey(),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdByUserId: integer("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  boundGithubUserId: text("bound_github_user_id"),
+  consumedByUserId: integer("consumed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  expiresAt: timestamp("expires_at").notNull(),
+  revokedAt: timestamp("revoked_at"),
+  consumedAt: timestamp("consumed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  expiresAtIdx: index("invitations_expires_at_idx").on(table.expiresAt),
+  boundGithubUserIdIdx: index("invitations_bound_github_user_id_idx").on(table.boundGithubUserId),
+  consumedRequiresBinding: check(
+    "invitations_consumed_requires_binding",
+    sql`${table.consumedAt} IS NULL OR ${table.boundGithubUserId} IS NOT NULL`,
+  ),
+}));
+
+export const authIdentities = pgTable("auth_identities", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  provider: text("provider").notNull(),
+  providerSubject: text("provider_subject").notNull(),
+  providerLogin: text("provider_login"),
+  grantedScopes: text("granted_scopes").default("").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => ({
+  providerSubjectUnique: uniqueIndex("auth_identities_provider_subject_unique")
+    .on(table.provider, table.providerSubject),
+  userIdIdx: index("auth_identities_user_id_idx").on(table.userId),
+}));
+
+export const sessions = pgTable("sessions", {
+  id: serial("id").primaryKey(),
+  sessionTokenHash: text("session_token_hash").notNull().unique(),
+  csrfTokenHash: text("csrf_token_hash").notNull(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  idleExpiresAt: timestamp("idle_expires_at").notNull(),
+  lastUsedAt: timestamp("last_used_at").defaultNow().notNull(),
+  revokedAt: timestamp("revoked_at"),
+}, (table) => ({
+  userIdIdx: index("sessions_user_id_idx").on(table.userId),
+  expiresAtIdx: index("sessions_expires_at_idx").on(table.expiresAt),
+}));
+
+export const oauthStates = pgTable("oauth_states", {
+  id: serial("id").primaryKey(),
+  stateHash: text("state_hash").notNull().unique(),
+  browserBindingHash: text("browser_binding_hash").notNull(),
+  pkceCodeVerifier: text("pkce_code_verifier").notNull(),
+  inviteTokenHash: text("invite_token_hash"),
+  expiresAt: timestamp("expires_at").notNull(),
+  consumedAt: timestamp("consumed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  expiresAtIdx: index("oauth_states_expires_at_idx").on(table.expiresAt),
+}));
 
 /**
  * 持久任务表
@@ -579,6 +653,17 @@ export type User = typeof users.$inferSelect;
  * 新用户类型（用于插入数据库）
  */
 export type NewUser = typeof users.$inferInsert;
+
+export type UserRole = typeof userRoleEnum.enumValues[number];
+export type UserAccountStatus = typeof userAccountStatusEnum.enumValues[number];
+export type Invitation = typeof invitations.$inferSelect;
+export type NewInvitation = typeof invitations.$inferInsert;
+export type AuthIdentity = typeof authIdentities.$inferSelect;
+export type NewAuthIdentity = typeof authIdentities.$inferInsert;
+export type Session = typeof sessions.$inferSelect;
+export type NewSession = typeof sessions.$inferInsert;
+export type OAuthState = typeof oauthStates.$inferSelect;
+export type NewOAuthState = typeof oauthStates.$inferInsert;
 
 /**
  * 仓库数据类型（从数据库查询返回）

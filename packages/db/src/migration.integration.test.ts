@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import {
   deriveTestDatabaseName,
@@ -25,37 +25,32 @@ describeIntegration("migration matrix on PostgreSQL", () => {
   // 共享库（globalSetup 已从 0000 迁移到最新）
   const pool = new pg.Pool({ connectionString, max: 4 });
 
-  // 矩阵自管的独立库（baseline 场景需要控制迁移范围）
-  let matrixUrl: string | null = null;
-  let matrixName = "";
+  // 用 admin 入口（globalSetup 注入）为各历史基线派生独立库。
+  const matrixNames: string[] = [];
+  const gate = resolveIntegrationGate({
+    TEST_DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL,
+    TEST_DATABASE_DESTRUCTIVE: process.env.TEST_DATABASE_DESTRUCTIVE,
+    NODE_ENV: process.env.NODE_ENV,
+  });
 
-  beforeAll(async () => {
-    // 用 admin 入口（globalSetup 注入）派生矩阵专用库；guard 只接受 postgres admin
-    const gate = resolveIntegrationGate({
-      TEST_DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL,
-      TEST_DATABASE_DESTRUCTIVE: process.env.TEST_DATABASE_DESTRUCTIVE,
-      NODE_ENV: process.env.NODE_ENV,
-    });
+  async function createMatrixDatabase() {
     if (gate.status !== "ok") throw new Error(`migration matrix 需要 ok 的隔离门禁（${gate.status}）`);
-    matrixName = deriveTestDatabaseName();
+    const matrixName = deriveTestDatabaseName();
     const admin = new pg.Client({ connectionString: gate.adminUrl });
     await admin.connect();
-    await admin.query(`CREATE DATABASE "${matrixName}"`);
-    await admin.end();
-    matrixUrl = gate.testDatabaseUrl.replace(/\/[^/]+$/, `/${matrixName}`);
-  });
+    try {
+      await admin.query(`CREATE DATABASE "${matrixName}"`);
+      matrixNames.push(matrixName);
+    } finally {
+      await admin.end();
+    }
+    return gate.testDatabaseUrl.replace(/\/[^/]+$/, `/${matrixName}`);
+  }
 
   afterAll(async () => {
     await pool.end();
-    if (matrixUrl) {
-      const gate = resolveIntegrationGate({
-        TEST_DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL,
-        TEST_DATABASE_DESTRUCTIVE: process.env.TEST_DATABASE_DESTRUCTIVE,
-        NODE_ENV: process.env.NODE_ENV,
-      });
-      if (gate.status === "ok") {
-        await dropIntegrationDatabase(gate, matrixName);
-      }
+    if (gate.status === "ok") {
+      await Promise.all(matrixNames.map((name) => dropIntegrationDatabase(gate, name)));
     }
   });
 
@@ -80,9 +75,25 @@ describeIntegration("migration matrix on PostgreSQL", () => {
       "releases",
       "radar_candidates",
       "external_resource_contents",
+      "invitations",
+      "auth_identities",
+      "sessions",
+      "oauth_states",
     ]) {
       expect(names).toContain(expected);
     }
+
+    const userColumns = await pool.query(`
+      select column_name, is_nullable, udt_name
+      from information_schema.columns
+      where table_schema = 'public' and table_name = 'users'
+        and column_name in ('email', 'role', 'account_status')
+    `);
+    expect(userColumns.rows).toEqual(expect.arrayContaining([
+      { column_name: "email", is_nullable: "YES", udt_name: "text" },
+      { column_name: "role", is_nullable: "NO", udt_name: "user_role" },
+      { column_name: "account_status", is_nullable: "NO", udt_name: "user_account_status" },
+    ]));
 
     // journal 与本地迁移文件逐条一致（checksum/order drift 为零）
     const drift = await verifyMigrationJournal(connectionString!);
@@ -119,12 +130,50 @@ describeIntegration("migration matrix on PostgreSQL", () => {
     }
   });
 
+  it("0016 单用户基线升级到 0017：保留原用户并允许多个无邮箱账号", async () => {
+    const matrixUrl = await createMatrixDatabase();
+    await applyMigrationRange(matrixUrl, 0, 16);
+    const client = new pg.Client({ connectionString: matrixUrl });
+    await client.connect();
+    try {
+      await client.query("insert into users (email, name) values ('default@devscope.local', 'legacy')");
+      const before = await client.query("select id, email, name, created_at, updated_at from users");
+      expect(before.rows).toHaveLength(1);
+      expect(before.rows[0]).toMatchObject({ email: "default@devscope.local" });
+
+      expect(await applyMigrationRange(matrixUrl, 17, 17)).toEqual([expect.stringMatching(/^0017_/)]);
+      const after = await client.query(`
+        select id, email, name, created_at, updated_at, role, account_status from users
+      `);
+      expect(after.rows).toEqual([{ ...before.rows[0], role: "member", account_status: "active" }]);
+
+      const emailLess = await client.query(`
+        insert into users (name) values ('oauth-only A'), ('oauth-only B')
+        returning email, role, account_status
+      `);
+      expect(emailLess.rows).toEqual([
+        { email: null, role: "member", account_status: "active" },
+        { email: null, role: "member", account_status: "active" },
+      ]);
+      await expect(client.query("insert into users (email) values ('default@devscope.local')"))
+        .rejects.toMatchObject({ code: "23505", constraint: "users_email_unique" });
+      await expect(client.query(`
+        insert into invitations (token_hash, expires_at, consumed_at)
+        values ('unbound-invite-hash', now(), now())
+      `)).rejects.toMatchObject({ code: "23514", constraint: "invitations_consumed_requires_binding" });
+      expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
   it("0004 era baseline 升级到最新：dedupe、userId 回填、bigint、radar 合并、deps 回填", async () => {
-    const client = new pg.Client({ connectionString: matrixUrl! });
+    const matrixUrl = await createMatrixDatabase();
+    const client = new pg.Client({ connectionString: matrixUrl });
     await client.connect();
     try {
       // 1) 应用到 0003（0004 之前的形态：允许重复 watch、边无 user_id、release id 仍为 int4）
-      await applyMigrationRange(matrixUrl!, 0, 3);
+      await applyMigrationRange(matrixUrl, 0, 3);
 
       await client.query(`
         insert into users (email, name) values ('era@devscope.local', 'era user');
@@ -184,7 +233,7 @@ describeIntegration("migration matrix on PostgreSQL", () => {
       `, [T0]);
 
       // 2) 从 0004（dedupe/回填）续迁到最新
-      await applyMigrationRange(matrixUrl!, 4, Number.MAX_SAFE_INTEGER);
+      await applyMigrationRange(matrixUrl, 4, Number.MAX_SAFE_INTEGER);
 
       // 3) 断言：watch 去重保留最新 notes；userId 边回填
       const watches = await client.query(
@@ -236,7 +285,7 @@ describeIntegration("migration matrix on PostgreSQL", () => {
       expect(new Date(unknown.retry_after).getTime()).toBeGreaterThan(Date.now());
 
       // 7) journal 与本地文件一致
-      expect(await verifyMigrationJournal(matrixUrl!)).toEqual([]);
+      expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
 
       // 8) 0010 fresh 重放语义（implementation review P1-2 书面拍板）：
       //    无 cleanup receipt 时 DROP COLUMN 守卫 no-op——重放库保留 is_reference 列，
