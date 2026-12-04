@@ -201,4 +201,79 @@ describe("TextChunker", () => {
       chunkType: "readme",
     }));
   });
+
+  it("长 README 到达文末后停止，重叠不从 URL 中间开始", () => {
+    const chunker = new TextChunker();
+    const url = "https://x.com/opencode)";
+    const firstLine = `${"word ".repeat(359)}x ${url} `.padEnd(1999, "a");
+    const readme = `${firstLine}\n${"Next paragraph has more details. ".repeat(80)}${url}\n\n`;
+    const chunks = chunker.chunk(readme, "repo/readme", "readme");
+
+    expect(chunks).toHaveLength(3);
+    expect(chunks[1].content).toMatch(/^a+\nNext paragraph/);
+    expect(chunks.at(-1)?.content.endsWith(url)).toBe(true);
+    for (const [index, chunk] of chunks.entries()) {
+      expect(chunk.content).not.toBe("");
+      expect(chunk.content).not.toMatch(/^ps:\/\/x\.com\/opencode\)/);
+      expect(chunk.tokenCount).toBeGreaterThanOrEqual(10);
+      expect(chunk.tokenCount).toBe(chunker.estimateTokens(chunk.content));
+      expect(chunk.chunkIndex).toBe(index);
+    }
+  });
+
+  it("把短尾部并入当前分块", () => {
+    const text = "a".repeat(93);
+    const chunks = new TextChunker({ maxTokens: 20, overlapTokens: 4 }).chunk(text);
+
+    expect(chunks.map(({ content }) => content)).toEqual([text]);
+  });
+
+  it.each(["https://x.com/opencode", "v1.2.3", "index.ts"])("不在 %s 的内部句点切分", (word) => {
+    const prefix = "prefix".repeat(8);
+    const chunks = new TextChunker({ maxTokens: 20, overlapTokens: 0 }).chunk(
+      `${prefix} ${word} ${"a".repeat(100)}`,
+    );
+
+    expect(chunks[0].content).toBe(`${prefix} ${word}`);
+  });
+
+  it("保留修剪后的短文档并按修剪后的长度估算 token", () => {
+    const text = "Small README.md";
+    const chunks = new TextChunker({ maxTokens: 4 }).chunk(`\n\t${text}\n\n`, "repo/readme", "readme");
+
+    expect(chunks).toEqual([{
+      content: text,
+      chunkType: "readme",
+      sourceId: "repo/readme",
+      chunkIndex: 0,
+      tokenCount: 4,
+    }]);
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])("无效 maxTokens %s 使用默认值", (maxTokens) => {
+    const text = "a".repeat(2300);
+    const chunks = new TextChunker({ maxTokens }).chunk(text);
+
+    expect(chunks.map(({ content }) => content.length)).toEqual([2000, 300]);
+  });
+
+  it("把负数重叠夹到零并把小数 maxTokens 转为整数", () => {
+    const chunks = new TextChunker({ maxTokens: 2.9, overlapTokens: -5 }).chunk("aaa bbb ccc ddd eee");
+
+    expect(chunks.map(({ content }) => content)).toEqual(["aaa bbb", "ccc ddd", "eee"]);
+  });
+
+  it.each([100, Number.POSITIVE_INFINITY, Number.NaN])("maxTokens 为 1 时把重叠 %s 夹到零", (overlapTokens) => {
+    const chunks = new TextChunker({ maxTokens: 1, overlapTokens }).chunk("abcdefghijkl");
+
+    expect(chunks.map(({ content }) => content)).toEqual(["abcd", "efgh", "ijkl"]);
+  });
+
+  it("重叠超过窗口时仍能硬切并继续推进", () => {
+    const chunks = new TextChunker({ maxTokens: 3, overlapTokens: 100 }).chunk(
+      "abcdefghijklmnopqrstuvwxzy0123456789",
+    );
+
+    expect(chunks.map(({ content }) => content)).toEqual(["abcdefghijkl", "mnopqrstuvwx", "zy0123456789"]);
+  });
 });
