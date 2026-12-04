@@ -1,18 +1,29 @@
-import { count, eq, inArray, like } from "drizzle-orm";
+import { and, count, eq, inArray, like, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  MIN_PAT_TTL_MS,
+  bootstrapAdminUser,
   completeGitHubOAuthLogin,
   computePkceChallengeS256,
   consumeOAuthState,
   createInvitation,
   createOAuthState,
+  createPersonalAccessToken,
+  disableUserAccount,
+  generateOpaqueToken,
   hashSecretToken,
+  listInvitations,
+  listPersonalAccessTokens,
+  listUsersForAdmin,
+  resolveActivePersonalAccessToken,
   resolveActiveSession,
   revokeAllUserSessions,
   revokeInvitation,
+  revokePersonalAccessToken,
   revokeSessionByToken,
+  rotatePersonalAccessToken,
 } from "./auth";
 import * as schema from "./schema";
 
@@ -42,6 +53,15 @@ describeIntegration("persistent auth on PostgreSQL", () => {
   });
 
   afterEach(async () => {
+    const fixtures = await db.select({ id: schema.users.id }).from(schema.users)
+      .where(like(schema.users.name, `${fixturePrefix}%`));
+    if (fixtures.length) {
+      const ids = fixtures.map(({ id }) => id);
+      await db.delete(schema.auditEvents).where(or(
+        inArray(schema.auditEvents.actorUserId, ids),
+        and(eq(schema.auditEvents.targetType, "user"), inArray(schema.auditEvents.targetId, ids.map(String))),
+      ));
+    }
     if (stateHashes.length) {
       await db.delete(schema.oauthStates)
         .where(inArray(schema.oauthStates.stateHash, stateHashes.splice(0)));
@@ -97,6 +117,20 @@ describeIntegration("persistent auth on PostgreSQL", () => {
     return row;
   }
 
+  async function registerUser(providerSubject: string, email?: string) {
+    const invitation = await invite();
+    return completeGitHubOAuthLogin(db, loginInput(providerSubject, invitation.token, {
+      providerLogin: `github-${providerSubject}`,
+      email,
+    }));
+  }
+
+  async function readActorAudit(userId: number) {
+    return db.select().from(schema.auditEvents)
+      .where(eq(schema.auditEvents.actorUserId, userId))
+      .orderBy(schema.auditEvents.id);
+  }
+
   it("passes only the stored invitation hash from OAuth state to atomic login", async () => {
     const { invitation, token } = await invite();
     const baseline = await authCounts();
@@ -129,7 +163,7 @@ describeIntegration("persistent auth on PostgreSQL", () => {
 
   it("stores only an HMAC and rejects missing, invalid, expired, revoked and cross-account invitations", async () => {
     const baseline = await authCounts();
-    const expired = await invite(1);
+    const expired = await invite(MIN_PAT_TTL_MS);
     const revoked = await invite();
     const bound = await invite();
     const persisted = await storedInvitation(expired.invitation.id);
@@ -146,7 +180,7 @@ describeIntegration("persistent auth on PostgreSQL", () => {
     for (const [token, at, code] of [
       [undefined, now, "INVITE_REQUIRED"],
       ["unknown-invite-token", now, "INVITE_INVALID"],
-      [expired.token, later(1), "INVITE_EXPIRED"],
+      [expired.token, later(MIN_PAT_TTL_MS), "INVITE_EXPIRED"],
       [revoked.token, later(1), "INVITE_REVOKED"],
       [bound.token, now, "INVITE_BOUND_MISMATCH"],
     ] as const) {
@@ -350,6 +384,292 @@ describeIntegration("persistent auth on PostgreSQL", () => {
     await expect(resolveActiveSession(db, { ...thirdToken, now: later(2) })).resolves.toBeNull();
     await expect(resolveActiveSession(db, { pepper, sessionToken: other.sessionToken, now: later(2) }))
       .resolves.toMatchObject({ user: { id: other.user.id } });
+  });
+
+  it("creates, lists, resolves, touches and idempotently revokes owner-scoped PATs", async () => {
+    const { user } = await registerUser("pat-lifecycle");
+    const { user: otherUser } = await registerUser("pat-other-user");
+    const input = { pepper, userId: user.id, label: "  CI access  ", now, ttlMs: MIN_PAT_TTL_MS };
+    for (const label of [" ", "a".repeat(81)]) {
+      await expect(createPersonalAccessToken(db, { ...input, label }))
+        .rejects.toMatchObject({ code: "PAT_INVALID_LABEL" });
+    }
+    for (const ttlMs of [MIN_PAT_TTL_MS - 1, 365 * 86_400_000 + 1, Infinity, 60_000.5]) {
+      await expect(createPersonalAccessToken(db, { ...input, ttlMs }))
+        .rejects.toMatchObject({ code: "PAT_INVALID_TTL" });
+    }
+    const { pat, token } = await createPersonalAccessToken(db, input);
+    const opaqueLabel = generateOpaqueToken();
+    expect(opaqueLabel).toHaveLength(43);
+    const { pat: second } = await createPersonalAccessToken(db, { ...input, label: opaqueLabel, scope: "write" });
+    expect(pat).toMatchObject({
+      label: "CI access", scope: "read", tokenPrefix: token.slice(0, 12),
+      expiresAt: later(MIN_PAT_TTL_MS), lastUsedAt: null,
+    });
+    expect(pat).not.toHaveProperty("tokenHash");
+    const [stored] = await db.select({ hash: schema.personalAccessTokens.tokenHash })
+      .from(schema.personalAccessTokens).where(eq(schema.personalAccessTokens.id, pat.id));
+    expect(stored.hash).toBe(hashSecretToken(token, pepper));
+
+    const listed = await listPersonalAccessTokens(db, { userId: user.id });
+    expect(listed.map(({ id }) => id)).toEqual([second.id, pat.id]);
+    expect(listed.every((row) => !("tokenHash" in row))).toBe(true);
+    expect(await listPersonalAccessTokens(db, { userId: otherUser.id })).toEqual([]);
+    await expect(revokePersonalAccessToken(db, { userId: otherUser.id, tokenId: pat.id, now }))
+      .rejects.toMatchObject({ code: "PAT_NOT_FOUND" });
+
+    const resolve = { pepper, token, now: later(10) };
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, touch: false }))
+      .toMatchObject({ pat: { id: pat.id, lastUsedAt: null }, user: { id: user.id } });
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, touch: true }))
+      .toMatchObject({ pat: { id: pat.id, lastUsedAt: resolve.now } });
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, now: later(11) }))
+      .toMatchObject({ pat: { lastUsedAt: resolve.now } });
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, now: later(MIN_PAT_TTL_MS), touch: true }))
+      .toBeNull();
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, token: pat.tokenPrefix, touch: true }))
+      .toBeNull();
+
+    const revoke = { userId: user.id, tokenId: pat.id, now: later(20) };
+    expect(await revokePersonalAccessToken(db, revoke)).toMatchObject({ revoked: true, pat: { revokedAt: revoke.now } });
+    expect(await revokePersonalAccessToken(db, { ...revoke, now: later(21) }))
+      .toMatchObject({ revoked: false, pat: { revokedAt: revoke.now } });
+    expect(await resolveActivePersonalAccessToken(db, { ...resolve, now: later(22) })).toBeNull();
+    const events = await readActorAudit(user.id);
+    expect(events.map(({ action }) => action)).toEqual(["pat.create", "pat.create", "pat.revoke", "pat.revoke"]);
+    expect(events[0]).toMatchObject({
+      actorKind: "user", outcome: "success", targetType: "pat", targetId: String(pat.id),
+    });
+    expect(events[0].metadata).toEqual({ tokenPrefix: pat.tokenPrefix, scope: pat.scope, expiresAt: pat.expiresAt.toISOString() });
+    expect(events[3].metadata).toEqual({ tokenPrefix: pat.tokenPrefix, alreadyRevoked: true });
+    expect(JSON.stringify(events)).not.toContain(token);
+    expect(JSON.stringify(events)).not.toContain(stored.hash);
+    expect(JSON.stringify(await db.select().from(schema.auditEvents))).not.toContain(opaqueLabel);
+  });
+
+  it("rejects PAT creation and both resolution paths for an inactive account", async () => {
+    const { user } = await registerUser("pat-inactive");
+    const input = { pepper, userId: user.id, now, label: "Job" };
+    const { token, pat } = await createPersonalAccessToken(db, input);
+    await db.update(schema.users).set({ accountStatus: "disabled" }).where(eq(schema.users.id, user.id));
+    await expect(createPersonalAccessToken(db, input)).rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
+    await expect(rotatePersonalAccessToken(db, { ...input, tokenId: pat.id }))
+      .rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
+    for (const touch of [false, true]) {
+      expect(await resolveActivePersonalAccessToken(db, { pepper, token, now, touch })).toBeNull();
+    }
+    expect(await listPersonalAccessTokens(db, { userId: user.id })).toMatchObject([{ lastUsedAt: null }]);
+  });
+
+  it("serializes competing PAT rotations and replaces the active browser session", async () => {
+    const login = await registerUser("pat-rotation");
+    const { pat: previous, token: previousToken } = await createPersonalAccessToken(db, {
+      pepper, userId: login.user.id, now, label: "Automation", scope: "write",
+    });
+    const rotatedAt = later(10);
+    const rotate = {
+      pepper, userId: login.user.id, tokenId: previous.id, now: rotatedAt,
+      currentSessionToken: login.sessionToken, sessionTtlMs: 90_000, idleTtlMs: 60_000,
+    };
+    const results = await Promise.allSettled([
+      rotatePersonalAccessToken(db, rotate),
+      rotatePersonalAccessToken(otherDb, rotate),
+    ]);
+    const [winner] = results.filter((result) => result.status === "fulfilled");
+    const failures = results.filter((result) => result.status === "rejected");
+    expect(failures.map(({ reason }) => reason)).toEqual([expect.objectContaining({ code: "PAT_INACTIVE" })]);
+    const { pat, token, rotatedSession } = winner.value;
+    expect(pat).toMatchObject({ rotatedFromId: previous.id, label: "Automation", scope: "write" });
+    expect(pat).not.toHaveProperty("tokenHash");
+    expect(rotatedSession).not.toBeNull();
+    const newSession = rotatedSession!;
+    expect(newSession.sessionToken).not.toBe(login.sessionToken);
+    expect(newSession.csrfToken).not.toBe(login.csrfToken);
+    expect(newSession.session).toMatchObject({
+      userId: login.user.id, expiresAt: later(90_010), idleExpiresAt: later(60_010),
+      csrfTokenHash: hashSecretToken(newSession.csrfToken, pepper),
+    });
+
+    const auth = { pepper, now: rotatedAt, touch: false };
+    expect(await resolveActivePersonalAccessToken(db, { ...auth, token: previousToken })).toBeNull();
+    expect(await resolveActivePersonalAccessToken(db, { ...auth, token, touch: true }))
+      .toMatchObject({ pat: { id: pat.id, lastUsedAt: rotatedAt } });
+    expect(await resolveActiveSession(db, { ...auth, sessionToken: login.sessionToken })).toBeNull();
+    expect(await resolveActiveSession(db, { ...auth, sessionToken: newSession.sessionToken }))
+      .toMatchObject({ session: { id: newSession.session.id } });
+
+    const events = await readActorAudit(login.user.id);
+    expect(events.map(({ action }) => action)).toEqual(["pat.create", "pat.rotate"]);
+    expect(events[1]).toMatchObject({
+      outcome: "success", targetId: String(pat.id),
+      metadata: {
+        previousPatId: previous.id, tokenPrefix: pat.tokenPrefix, scope: "write", sessionRotated: true,
+      },
+    });
+    const auditJson = JSON.stringify(events);
+    for (const secret of [previousToken, token, login.sessionToken, login.csrfToken, newSession.sessionToken, newSession.csrfToken]) {
+      expect(auditJson).not.toContain(secret);
+      expect(auditJson).not.toContain(hashSecretToken(secret, pepper));
+    }
+  });
+
+  it("rolls back PAT and session revocation when issuing the replacement session fails", async () => {
+    const login = await registerUser("pat-rotation-rollback");
+    const { pat, token } = await createPersonalAccessToken(db, {
+      pepper, userId: login.user.id, now, label: "Automation",
+    });
+    const rotatedAt = later(10);
+    await expect(rotatePersonalAccessToken(db, {
+      pepper, userId: login.user.id, tokenId: pat.id, now: rotatedAt,
+      currentSessionToken: login.sessionToken, sessionTtlMs: Infinity,
+    })).rejects.toThrow();
+    expect(await listPersonalAccessTokens(db, { userId: login.user.id }))
+      .toMatchObject([{ id: pat.id, revokedAt: null }]);
+    const auth = { pepper, now: rotatedAt, touch: false };
+    expect(await resolveActivePersonalAccessToken(db, { ...auth, token })).not.toBeNull();
+    expect(await resolveActiveSession(db, { ...auth, sessionToken: login.sessionToken })).not.toBeNull();
+    expect((await readActorAudit(login.user.id)).map(({ action }) => action)).toEqual(["pat.create"]);
+  });
+
+  it("allows only one of two different PAT rotations to consume the same Web session", async () => {
+    const login = await registerUser("pat-shared-session");
+    const { userId } = login.session;
+    const { pat: first } = await createPersonalAccessToken(db, { pepper, userId, now, label: "First PAT" });
+    const { pat: second } = await createPersonalAccessToken(db, { pepper, userId, now, label: "Second PAT" });
+    const rotate = { pepper, userId, now: later(10), currentSessionToken: login.sessionToken };
+
+    const results = await Promise.allSettled([
+      rotatePersonalAccessToken(db, { ...rotate, tokenId: first.id }),
+      rotatePersonalAccessToken(otherDb, { ...rotate, tokenId: second.id }),
+    ]);
+    const winners = results.filter((result) => result.status === "fulfilled");
+    expect(winners).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected").map(({ reason }) => reason))
+      .toEqual([expect.objectContaining({ code: "SESSION_INVALID" })]);
+    const { pat, rotatedSession } = winners[0].value;
+    const losingPat = pat.rotatedFromId === first.id ? second : first;
+    const pats = await listPersonalAccessTokens(db, { userId });
+    expect(pats).toHaveLength(3);
+    expect(pats).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: pat.id, revokedAt: null }),
+      expect.objectContaining({ id: pat.rotatedFromId, revokedAt: rotate.now }),
+      expect.objectContaining({ id: losingPat.id, revokedAt: null }),
+    ]));
+    const webSessions = await db.select().from(schema.sessions).where(eq(schema.sessions.userId, userId));
+    expect(rotatedSession).not.toBeNull();
+    expect(webSessions).toHaveLength(2);
+    expect(webSessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: login.session.id, revokedAt: rotate.now }),
+      expect.objectContaining({ id: rotatedSession!.session.id, revokedAt: null }),
+    ]));
+    expect((await readActorAudit(userId)).map(({ action }) => action)).toEqual(["pat.create", "pat.create", "pat.rotate"]);
+  });
+
+  it("bootstraps an active admin and lists users and invitations using safe fields", async () => {
+    const { user: admin, sessionToken } = await registerUser("ops-admin", "private@example.test");
+    const { user: member } = await registerUser("ops-member");
+    const promotedAt = later(10);
+    expect(await bootstrapAdminUser(db, { userId: admin.id, actorLabel: "operator", now: promotedAt }))
+      .toMatchObject({ id: admin.id, role: "admin", updatedAt: promotedAt });
+    const auth = { pepper, now: promotedAt, touch: false };
+    await expect(resolveActiveSession(db, { ...auth, sessionToken })).resolves.toBeNull();
+    const [bootstrap] = await db.select().from(schema.auditEvents).where(and(
+      eq(schema.auditEvents.action, "admin.bootstrap"), eq(schema.auditEvents.targetId, String(admin.id)),
+    ));
+    expect(bootstrap).toMatchObject({
+      actorUserId: null, actorKind: "system", outcome: "success", targetType: "user",
+      metadata: { actorLabel: "operator", previousRole: "member", revokedSessions: 1 },
+    });
+    const users = await listUsersForAdmin(db, {});
+    const usersById = users.filter(({ id }) => id === admin.id || id === member.id);
+    expect(usersById.map(({ id }) => id)).toEqual([member.id, admin.id]);
+    expect(usersById[1]).toEqual({
+      id: admin.id, name: admin.name, role: "admin", accountStatus: "active",
+      createdAt: now, updatedAt: promotedAt, providerLogin: "github-ops-admin", providerSubject: "ops-admin",
+    });
+    const renewed = await completeGitHubOAuthLogin(db, loginInput("ops-admin", undefined, { now: promotedAt }));
+    await expect(resolveActiveSession(db, { ...auth, sessionToken: renewed.sessionToken }))
+      .resolves.toMatchObject({ user: { id: admin.id, role: "admin" } });
+
+    const audit = { actorUserId: admin.id };
+    for (const ttlMs of [MIN_PAT_TTL_MS - 1, 30 * 86_400_000 + 1, NaN, 60_000.5]) {
+      await expect(createInvitation(db, { pepper, audit, ttlMs, now }))
+        .rejects.toMatchObject({ code: "INVITE_INVALID_TTL" });
+    }
+    const createdAt = later(11);
+    const { invitation, token } = await createInvitation(db, { pepper, audit, createdByUserId: admin.id, now: createdAt });
+    invitationIds.push(invitation.id);
+    const revokedAt = later(12);
+    expect(await revokeInvitation(db, { invitationId: -1, audit, now: revokedAt })).toBeNull();
+    expect(await revokeInvitation(db, { invitationId: invitation.id, audit, now: revokedAt }))
+      .toMatchObject({ revokedAt });
+    const invitations = await listInvitations(db, {});
+    const listed = invitations.find(({ id }) => id === invitation.id);
+    expect(listed).toEqual({
+      id: invitation.id, createdByUserId: admin.id, createdAt, expiresAt: invitation.expiresAt,
+      revokedAt, boundGithubUserId: null, consumedByUserId: null, consumedAt: null,
+    });
+    const events = await readActorAudit(admin.id);
+    expect(events.map(({ action }) => action)).toEqual(["invite.create", "invite.revoke"]);
+    expect(events[0]).toMatchObject({
+      actorKind: "admin", outcome: "success", targetType: "invitation", targetId: String(invitation.id),
+      metadata: { invitationId: invitation.id, expiresAt: invitation.expiresAt.toISOString() },
+    });
+    expect(JSON.stringify(events)).not.toContain(token);
+    expect(JSON.stringify(events)).not.toContain(invitation.tokenHash);
+  });
+
+  it("disables another user, revokes all their credentials and audits the counts", async () => {
+    const { user: admin } = await registerUser("disable-admin");
+    await bootstrapAdminUser(db, { userId: admin.id, now });
+    const target = await registerUser("disable-target");
+    const secondSession = await completeGitHubOAuthLogin(db, loginInput("disable-target"));
+    const patInput = { pepper, userId: target.user.id, label: "CLI", now };
+    const pats = await Promise.all([
+      createPersonalAccessToken(db, patInput),
+      createPersonalAccessToken(otherDb, patInput),
+    ]);
+    const disabledAt = later(100);
+    const input = { adminUserId: admin.id, targetUserId: target.user.id, now: disabledAt };
+    await expect(disableUserAccount(db, { ...input, targetUserId: admin.id }))
+      .rejects.toMatchObject({ code: "CANNOT_DISABLE_SELF" });
+    await expect(disableUserAccount(db, { ...input, targetUserId: -1 }))
+      .rejects.toMatchObject({ code: "USER_NOT_FOUND" });
+
+    expect(await disableUserAccount(db, input)).toEqual({
+      user: { id: target.user.id, name: target.user.name, role: "member", accountStatus: "disabled" },
+      revokedSessions: 2, revokedPats: 2,
+    });
+    const storedSessions = await db.select({ revokedAt: schema.sessions.revokedAt }).from(schema.sessions)
+      .where(eq(schema.sessions.userId, target.user.id));
+    expect(storedSessions).toEqual([{ revokedAt: disabledAt }, { revokedAt: disabledAt }]);
+    const storedPats = await listPersonalAccessTokens(db, { userId: target.user.id });
+    expect(storedPats.map(({ revokedAt }) => revokedAt)).toEqual([disabledAt, disabledAt]);
+
+    const auth = { pepper, now: disabledAt };
+    const [event] = await readActorAudit(admin.id);
+    expect(event).toMatchObject({
+      actorKind: "admin", action: "admin.user.disable", outcome: "success",
+      targetType: "user", targetId: String(target.user.id),
+      metadata: { previousStatus: "active", revokedSessions: 2, revokedPats: 2 },
+    });
+    const auditJson = JSON.stringify(event);
+    for (const { token } of pats) {
+      expect(await resolveActivePersonalAccessToken(db, { ...auth, token, touch: true })).toBeNull();
+      expect(auditJson).not.toContain(token);
+      expect(auditJson).not.toContain(hashSecretToken(token, pepper));
+    }
+    for (const { sessionToken, csrfToken } of [target, secondSession]) {
+      expect(await resolveActiveSession(db, { ...auth, sessionToken })).toBeNull();
+      for (const secret of [sessionToken, csrfToken]) {
+        expect(auditJson).not.toContain(secret);
+        expect(auditJson).not.toContain(hashSecretToken(secret, pepper));
+      }
+    }
+    expect(await disableUserAccount(db, { ...input, now: later(101) }))
+      .toMatchObject({ revokedSessions: 0, revokedPats: 0 });
+    await expect(bootstrapAdminUser(db, { userId: target.user.id, now: disabledAt }))
+      .rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
   });
 
   it("rolls back onboarding on duplicate email and leaves the invitation reusable", async () => {

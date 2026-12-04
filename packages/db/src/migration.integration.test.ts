@@ -79,6 +79,8 @@ describeIntegration("migration matrix on PostgreSQL", () => {
       "auth_identities",
       "sessions",
       "oauth_states",
+      "personal_access_tokens",
+      "audit_events",
     ]) {
       expect(names).toContain(expected);
     }
@@ -161,6 +163,70 @@ describeIntegration("migration matrix on PostgreSQL", () => {
         insert into invitations (token_hash, expires_at, consumed_at)
         values ('unbound-invite-hash', now(), now())
       `)).rejects.toMatchObject({ code: "23514", constraint: "invitations_consumed_requires_binding" });
+      await applyMigrationRange(matrixUrl, 18, listMigrationFiles().at(-1)!.index);
+      expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("0017 升级到 0018：保留现有认证数据并约束 PAT", async () => {
+    const matrixUrl = await createMatrixDatabase();
+    await applyMigrationRange(matrixUrl, 0, 17);
+    const client = new pg.Client({ connectionString: matrixUrl });
+    await client.connect();
+    try {
+      const { rows: [user] } = await client.query<{ id: number }>(
+        "insert into users (email, name) values ('legacy@devscope.local', 'legacy') returning id",
+      );
+      await client.query(`
+        insert into auth_identities (user_id, provider, provider_subject) values ($1, 'github', '1234')
+      `, [user.id]);
+      await client.query(`
+        insert into sessions (user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
+        values ($1, 'existing-session-hash', 'existing-csrf-hash', $2, $2)
+      `, [user.id, T1]);
+      await client.query(`
+        insert into invitations (created_by_user_id, token_hash, expires_at)
+        values ($1, 'existing-invite-hash', $2)
+      `, [user.id, T1]);
+      const readAuthData = async () => {
+        const { rows } = await client.query(`
+          select
+            (select to_jsonb(u) from users u where u.id = $1) as account,
+            (select to_jsonb(i) from auth_identities i where i.user_id = $1) as identity,
+            (select to_jsonb(s) from sessions s where s.user_id = $1) as session,
+            (select to_jsonb(i) from invitations i where i.created_by_user_id = $1) as invitation
+        `, [user.id]);
+        return rows;
+      };
+      const before = await readAuthData();
+
+      expect(await applyMigrationRange(matrixUrl, 18, 18)).toEqual([expect.stringMatching(/^0018_/)]);
+      expect(await readAuthData()).toEqual(before);
+
+      const insertPat = (prefix: string, label: string, expiresAt: Date) => client.query(`
+        insert into personal_access_tokens (user_id, token_hash, token_prefix, label, created_at, expires_at)
+        values ($1, 'synthetic-pat-hash', $2, $3, $4, $5)
+        returning id, scope, token_prefix
+      `, [user.id, prefix, label, T0, expiresAt]);
+      await expect(insertPat("dsk_Ab-0_123", "Valid", T0))
+        .rejects.toMatchObject({ code: "23514", constraint: "personal_access_tokens_expires_after_created" });
+      await expect(insertPat("dsk_Ab-0_123", "   ", T1))
+        .rejects.toMatchObject({ code: "23514", constraint: "personal_access_tokens_label_nonempty" });
+      for (const prefix of ["bad_Ab-0_123", "dsk_short"]) {
+        await expect(insertPat(prefix, "Valid", T1))
+          .rejects.toMatchObject({ code: "23514", constraint: "personal_access_tokens_prefix_format" });
+      }
+
+      const { rows: [pat] } = await insertPat("dsk_Ab-0_123", "Valid", T1);
+      expect(pat).toMatchObject({ scope: "read", token_prefix: "dsk_Ab-0_123" });
+      const { rows: [audit] } = await client.query(`
+        insert into audit_events (actor_user_id, actor_kind, action, outcome, target_type, target_id)
+        values ($1, 'user', 'pat.create', 'success', 'pat', $2)
+        returning actor_user_id, metadata
+      `, [user.id, String(pat.id)]);
+      expect(audit).toEqual({ actor_user_id: user.id, metadata: {} });
       expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
     } finally {
       await client.end();

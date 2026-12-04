@@ -9,6 +9,7 @@
  */
 
 import { pgTable, serial, text, timestamp, vector, integer, bigint, real, jsonb, index, uniqueIndex, boolean, pgEnum, check, foreignKey } from "drizzle-orm/pg-core";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 // ============================================================================
@@ -93,7 +94,12 @@ export const userAccountStatusEnum = pgEnum("user_account_status", [
   "deletion_requested",
   "deleting",
   "deleted",
+  "disabled",
 ]);
+
+export const patScopeEnum = pgEnum("pat_scope", ["read", "write"]);
+export const auditActorKindEnum = pgEnum("audit_actor_kind", ["user", "admin", "system", "anonymous"]);
+export const auditOutcomeEnum = pgEnum("audit_outcome", ["success", "denied", "failed"]);
 
 // ============================================================================
 // 数据表定义
@@ -167,6 +173,52 @@ export const sessions = pgTable("sessions", {
 }, (table) => ({
   userIdIdx: index("sessions_user_id_idx").on(table.userId),
   expiresAtIdx: index("sessions_expires_at_idx").on(table.expiresAt),
+}));
+
+export const personalAccessTokens = pgTable("personal_access_tokens", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  tokenPrefix: text("token_prefix").notNull(),
+  label: text("label").notNull(),
+  scope: patScopeEnum("scope").notNull().default("read"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  revokedAt: timestamp("revoked_at"),
+  lastUsedAt: timestamp("last_used_at"),
+  rotatedFromId: integer("rotated_from_id").references(
+    (): AnyPgColumn => personalAccessTokens.id, { onDelete: "set null" },
+  ),
+}, (table) => ({
+  userIdIdx: index("personal_access_tokens_user_id_idx").on(table.userId),
+  userRevokedIdx: index("personal_access_tokens_user_revoked_idx").on(table.userId, table.revokedAt),
+  expiresAfterCreated: check(
+    "personal_access_tokens_expires_after_created", sql`${table.expiresAt} > ${table.createdAt}`,
+  ),
+  labelNonempty: check(
+    "personal_access_tokens_label_nonempty", sql`length(btrim(${table.label})) > 0`,
+  ),
+  prefixFormat: check(
+    "personal_access_tokens_prefix_format",
+    sql`${table.tokenPrefix} LIKE 'dsk_%' AND length(${table.tokenPrefix}) = 12`,
+  ),
+}));
+
+export const auditEvents = pgTable("audit_events", {
+  id: serial("id").primaryKey(),
+  actorUserId: integer("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  actorKind: auditActorKindEnum("actor_kind").notNull(),
+  action: text("action").notNull(),
+  outcome: auditOutcomeEnum("outcome").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>().default({}).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  actorUserIdIdx: index("audit_events_actor_user_id_idx").on(table.actorUserId),
+  actionIdx: index("audit_events_action_idx").on(table.action),
+  createdAtIdx: index("audit_events_created_at_idx").on(table.createdAt),
+  targetIdx: index("audit_events_target_idx").on(table.targetType, table.targetId),
 }));
 
 export const oauthStates = pgTable("oauth_states", {
@@ -662,6 +714,10 @@ export type AuthIdentity = typeof authIdentities.$inferSelect;
 export type NewAuthIdentity = typeof authIdentities.$inferInsert;
 export type Session = typeof sessions.$inferSelect;
 export type NewSession = typeof sessions.$inferInsert;
+export type PersonalAccessToken = typeof personalAccessTokens.$inferSelect;
+export type NewPersonalAccessToken = typeof personalAccessTokens.$inferInsert;
+export type AuditEvent = typeof auditEvents.$inferSelect;
+export type NewAuditEvent = typeof auditEvents.$inferInsert;
 export type OAuthState = typeof oauthStates.$inferSelect;
 export type NewOAuthState = typeof oauthStates.$inferInsert;
 
