@@ -29,6 +29,8 @@ import { lt, eq, or, isNull, and } from "drizzle-orm";
 let db: ReturnType<typeof createDb>;
 const schedulerTimezone = process.env.SCHEDULER_TIMEZONE || "Asia/Shanghai";
 
+type SchedulerOptions = { authMode?: "single-user" | "invite-beta" };
+
 function getDb() {
   if (!db) {
     db = createDb(process.env.DATABASE_URL);
@@ -40,10 +42,10 @@ function getDb() {
  * 刷新已关注仓库（超过 24h 未更新的）
  * 调度：每天凌晨 2:00
  */
-export async function refreshStaleRepositories() {
+export async function refreshStaleRepositories(options?: SchedulerOptions) {
   console.log("[Scheduler] 🔄 开始刷新过期仓库...");
 
-  const inviteBeta = process.env.API_AUTH_MODE === "invite-beta";
+  const inviteBeta = (options?.authMode ?? process.env.API_AUTH_MODE) === "invite-beta";
   const systemToken = process.env.SYSTEM_GITHUB_TOKEN;
   if (inviteBeta && !systemToken?.trim()) {
     console.warn("[Scheduler] 缺少 SYSTEM_GITHUB_TOKEN，跳过过期仓库刷新");
@@ -238,15 +240,13 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function startScheduler() {
+export function startScheduler(options?: SchedulerOptions) {
   console.log("[Scheduler] 🚀 调度器启动");
 
   // 每天凌晨 2:00 刷新过期仓库
   cron.schedule(
     "0 2 * * *",
-    () => {
-      refreshStaleRepositories();
-    },
+    () => refreshStaleRepositories(options),
     { timezone: schedulerTimezone }
   );
   console.log(

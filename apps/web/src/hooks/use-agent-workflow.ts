@@ -10,6 +10,8 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 import type { AgentWorkflowEvent } from "@devscope/shared";
+import { useAuth } from "@/components/auth-provider";
+import { buildClientWriteHeaders, formatAuthErrorMessage } from "@/lib/auth";
 
 // ============================================================================
 // 类型定义
@@ -19,6 +21,13 @@ import type { AgentWorkflowEvent } from "@devscope/shared";
  * 工作流状态
  */
 export type WorkflowStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
+
+function workflowAuthError(status: number): string | null {
+  if (status === 401) return formatAuthErrorMessage("AUTHENTICATION_REQUIRED");
+  if (status === 412) return formatAuthErrorMessage("GITHUB_CREDENTIAL_REQUIRED");
+  if (status === 429) return formatAuthErrorMessage("RATE_LIMIT_EXCEEDED");
+  return null;
+}
 
 export function getStreamEndError(status: WorkflowStatus): string | null {
   return status === "running"
@@ -174,7 +183,9 @@ function clearStorage(analysisType: string): void {
  * ```
  */
 export function useAgentWorkflow(options: UseAgentWorkflowOptions) {
-  const { storageKey } = options;
+  const { user } = useAuth();
+  // Never restore another beta account's report or the old single-user state.
+  const storageKey = user ? `user:${user.id}:${options.storageKey}` : options.storageKey;
 
   // 从 sessionStorage 恢复初始状态
   const getInitialState = (): WorkflowState => {
@@ -253,9 +264,16 @@ export function useAgentWorkflow(options: UseAgentWorkflowOptions) {
       if (cancelled) return;
 
       try {
-        const response = await fetch(`/api/workflow/status/${state.executionId}`);
+        const response = await fetch(`/api/workflow/status/${state.executionId}`, {
+          credentials: "include",
+        });
 
         if (!response.ok) {
+          const authError = workflowAuthError(response.status);
+          if (authError) {
+            setState((prev) => ({ ...prev, status: "failed", error: authError }));
+            return;
+          }
           if (response.status === 404) {
             setState((prev) => ({
               ...prev,
@@ -283,7 +301,14 @@ export function useAgentWorkflow(options: UseAgentWorkflowOptions) {
         if (data.status === "completed") {
           // 后端已完成，加载报告
           try {
-            const reportResponse = await fetch(`/api/reports/${state.executionId}`);
+            const reportResponse = await fetch(`/api/reports/${state.executionId}`, {
+              credentials: "include",
+            });
+            const authError = workflowAuthError(reportResponse.status);
+            if (authError) {
+              setState((prev) => ({ ...prev, status: "failed", error: authError }));
+              return;
+            }
             if (reportResponse.ok) {
               const reportData = await reportResponse.json();
               setState((prev) => ({
@@ -394,13 +419,14 @@ export function useAgentWorkflow(options: UseAgentWorkflowOptions) {
         // 优点：无 CORS 问题，更安全，部署简单
         const response = await fetch("/api/agent/workflow/stream", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          headers: buildClientWriteHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(input),
           signal: abortControllerRef.current.signal,
         });
 
         if (!response.ok) {
-          throw new Error(`HTTP error: ${response.status}`);
+          throw new Error(workflowAuthError(response.status) ?? `启动工作流失败（HTTP ${response.status}）`);
         }
 
         const reader = response.body?.getReader();

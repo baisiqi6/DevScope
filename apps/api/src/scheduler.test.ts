@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("node-cron", () => ({ default: { schedule: vi.fn() } }));
+
 vi.mock("@devscope/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@devscope/db")>();
   return {
@@ -15,7 +17,10 @@ import {
   GITHUB_DISCOVERY_JOB_KEY, GITHUB_DISCOVERY_SCHEDULED_JOB,
   GITHUB_TRENDING_SYNC_JOB_KEY, GITHUB_TRENDING_SCHEDULED_JOB,
 } from "@devscope/db";
-import { enqueueGithubDiscovery, enqueueGithubTrendingSync, processPendingEmbeddings, refreshStaleRepositories } from "./scheduler";
+import cron from "node-cron";
+import {
+  enqueueGithubDiscovery, enqueueGithubTrendingSync, processPendingEmbeddings, refreshStaleRepositories, startScheduler,
+} from "./scheduler";
 
 function selectResult(rows: unknown[]) {
   return {
@@ -96,6 +101,23 @@ describe("scheduler collection outcome guards", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it.each([
+    ["invite-beta", "single-user", 0],
+    ["single-user", "invite-beta", 1],
+  ] as const)("定时刷新使用显式 %s，即使环境变量为 %s", async (authMode, envMode, selectCount) => {
+    vi.stubEnv("API_AUTH_MODE", envMode);
+    vi.stubEnv("SYSTEM_GITHUB_TOKEN", undefined);
+    database.select.mockReturnValue(selectResult([]));
+
+    startScheduler({ authMode });
+    const refresh = vi.mocked(cron.schedule).mock.calls.find(([expression]) => expression === "0 2 * * *")?.[1];
+    if (typeof refresh !== "function") throw new Error("Expected a scheduled refresh");
+    const now = new Date();
+    await refresh({ date: now, dateLocalIso: now.toISOString(), triggeredAt: now });
+
+    expect(database.select).toHaveBeenCalledTimes(selectCount);
   });
 
   it("embedding 只有 applied 才算成功，stale 后不执行额外写入", async () => {

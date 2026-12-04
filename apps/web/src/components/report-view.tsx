@@ -235,7 +235,7 @@ export function ReportView({ reportId, executionId }: ReportViewProps) {
 
       try {
         // 使用 Next.js API Route 代理
-        const response = await fetch(`/api/reports/${executionId}`);
+        const response = await fetch(`/api/reports/${executionId}`, { credentials: "include" });
 
         if (!response.ok) {
           if (response.status === 404) {

@@ -1,48 +1,27 @@
-/**
- * @package @devscope/web/api
- * @description 工作流状态查询代理端点
- *
- * 代理前端请求到后端 API 查询工作流执行状态。
- */
+import {
+  buildForwardedAuthHeaders,
+  forwardBackendJson,
+  getBackendBaseUrl,
+  noStoreJson,
+  validateExecutionIdParam,
+} from "@/lib/backend-proxy";
 
-import { NextRequest, NextResponse } from "next/server";
+export async function GET(req: Request, { params }: { params: Promise<{ executionId: string }> }) {
+  const executionId = validateExecutionIdParam((await params).executionId);
+  if (!executionId) return noStoreJson({ error: "INVALID_EXECUTION_ID" }, 400);
 
-// ============================================================================
-// API Route 处理
-// ============================================================================
-
-/**
- * GET /api/workflow/status/:executionId
- *
- * 代理工作流状态查询请求到后端 API
- */
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ executionId: string }> }
-) {
   try {
-    const { executionId } = await params;
-
-    const backendUrl = process.env.BACKEND_URL || "http://localhost:3100";
-    const response = await fetch(`${backendUrl}/api/workflow/status/${executionId}`);
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `Backend error: ${response.statusText}` },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data);
+    const { search } = new URL(req.url);
+    const response = await fetch(`${getBackendBaseUrl()}/api/workflow/status/${executionId}${search}`, {
+      method: req.method,
+      headers: buildForwardedAuthHeaders(req),
+      cache: "no-store",
+      redirect: "manual",
+      signal: req.signal,
+    });
+    return forwardBackendJson(response);
   } catch (error) {
     console.error("[API Route] Failed to check workflow status:", error);
-    return NextResponse.json(
-      {
-        error: "Failed to check workflow status",
-        message: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    );
+    return noStoreJson({ error: "Failed to check workflow status" }, 500);
   }
 }

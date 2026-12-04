@@ -11,6 +11,7 @@ import type { Metadata } from "next";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./globals.css";
+import { AuthGate } from "@/components/auth-provider";
 import { AppHeader } from "@/components/app-header";
 import { TRPCProvider } from "@/components/providers";
 
@@ -62,7 +63,7 @@ export default function RootLayout({
         <TRPCProvider>
           <AppHeader />
           <div id="main-content" tabIndex={-1}>
-            {children}
+            <AuthGate>{children}</AuthGate>
           </div>
         </TRPCProvider>
       </body>
