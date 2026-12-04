@@ -1,11 +1,13 @@
 # DevScope Harness 进展
 
-> 更新时间：2026-10-28（UTC）
+> 更新时间：2026-11-11（UTC）
 > 生产运行基线：HTTPS 配置 PR #80 已部署，server HEAD `e577c1e9eb9045ed74a1ed725516d1f19564a810`；三业务镜像仍为 `791ebab9fd68f0e6866631d6450edec78134e660`，本次未重建
 > 部署形态：Standalone
-> 当前状态：Issue #79 HTTPS、跳转、认证、续期演练与服务器timer已完成生产验证和独立closeout，Harness已关闭。历史dogfood状态以对应Issue/回执为准。
+> 当前状态：生产仍是单用户 HTTPS 私有版。Issue #79 已收口；邀请制内测仅完成本地 Phase 0 计划复审，未启动代码实现。历史 dogfood 状态以对应 Issue/回执为准。
 
 ## 当前状态
+
+2026-11-11（UTC）：邀请制内测复用既有 `product-6-public-multi-user-hardening`。本人负责、小范围熟人试用已确认；在隔离分支修订 [唯一计划](tasks/product-6-public-multi-user-hardening/plan.md)，[独立复审](tasks/product-6-public-multi-user-hardening/phase-0-rereview.md) 已按实际计划与 packet 哈希登记。静态矩阵覆盖 64 个 tRPC procedure、7 条 Fastify 路径、3 个 Next handler 与 2 条 rewrite。未执行产品或 OAuth 真实验收，不代表已实现。任务保持 `todo`、无 owner；只读远端核查未发现同类活动 PR，尚未公开登记认领。
 
 2026-10-28（UTC）：PR #80通过required quality/integration与独立发布前审查后完成配置-only生产接入。`devscope.cn`/`www.devscope.cn` 可信HTTPS、认证首页/API/同源前端API/17静态资源、HTTP308、真实renew dry-run及服务器timer已验证；原五容器ID/image/StartedAt、原auth/.env/Compose和共享路由保持不变。初次离线镜像引用、一次CAA查询失败与SSH stdin问题均安全定位恢复，详细事实见 [verification](tasks/issue-79/verification.md)。独立生产Reviewer APPROVE并通过exact-packet gate，Harness已关闭；不把三业务镜像描述为本轮重建，不称未来真实到期换证已发生。备案号页脚留待独立Web发布。
 
@@ -98,7 +100,7 @@ server/images revision 一致、正文表/claim 列/约束存在、认证 health
 - Issue #54 已完成；后续 dogfood 可通过树状分组 UI/API/CLI/MCP 验证真实
   创建、移动、聚合与排序体验；
 - 外部资源工作区与正文采集模块已通过 PR/CI、隔离 PostgreSQL 验证和生产 `0014`–`0016` 迁移部署；文章、论文和网站仍与 GitHub 仓库分别管理；
-- `product-6-public-multi-user-hardening` 仍为 `todo`，不与 Issue #54 并行启动；
+- `product-6-public-multi-user-hardening` 尚未开工；按 [第一切片](tasks/product-6-public-multi-user-hardening/plan.md#第一切片独立身份与双用户仓库关联待开工) 完成用户方案确认和远端协作认领后，先验证两个合成账号，不接入真实用户；
 - 持久 dogfood 产品反馈自 2026-09-29 起直接创建带 `dogfood` label 的 GitHub Issue（未关闭项见 #72–#76）；[dogfood-observations.md](dogfood-observations.md) 已归档停用，仅保留历史证据；
 - 自动部署的成功证据与回滚 revision 已写入 [operations-8 verification](tasks/operations-8-proxy-independent-deploy/verification.md)；后续性能优化不得恢复服务器侧 `git pull/docker pull`。
 

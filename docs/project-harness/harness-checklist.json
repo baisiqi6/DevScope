@@ -1,7 +1,7 @@
 {
   "project": "devscope",
   "harness_root": "docs/project-harness",
-  "updated_at": "2026-10-28T18:46:57Z",
+  "updated_at": "2026-11-11T03:18:13Z",
   "items": [
     {
       "id": "data-correctness-1a-release-id-bigint",
@@ -270,7 +270,7 @@
       "priority": "p2",
       "owner": null,
       "selected_in_session": null,
-      "updated_at": "2026-08-29",
+      "updated_at": "2026-11-11T03:18:13Z",
       "dependencies": [
         "data-quality-5-postgres-integration-gates",
         "data-architecture-3c-technology-stack-legacy-cleanup"
@@ -281,20 +281,25 @@
       "verification": "",
       "handoff": "范围决策前不得启动；当前 publicProcedure 不是应用鉴权。",
       "workflow": {
-        "status": "released",
-        "updated_at": "2026-08-29",
+        "status": "review_approved",
+        "updated_at": "2026-11-11T03:18:13Z",
         "branch": "codex/product-6-public-multi-user-hardening"
       },
       "review": {
         "decision": "approved",
-        "reviewer": "external_resources_reviewer",
-        "phase": "running",
-        "updated_at": "2026-08-29",
-        "summary": "Phase 0 architecture review approved: identity/invite/session/OAuth/PAT, route matrix, deletion/export/audit lifecycle, scheduler system/manual split, jobs principal migration, and shared discovery snapshot boundaries are explicit."
+        "reviewer": "invite_phase0_reviewer",
+        "phase": "review_requested",
+        "updated_at": "2026-11-11T03:18:13Z",
+        "summary": "连续复审：真实 HTTP 双用户、隔离零外呼、最小 OAuth 和实际路由/owner 四项设计问题均已闭环；不授予开工或发布权限。",
+        "reviewed_packet_sha256": "9a250c0f8ce8b0b38f8cfcf0d6eb556d96af706f832d610452a9522880b6fa91",
+        "source_plan_sha256": "67b607c7a74e644ea3e356b9479ecfca0d75520ad3a566f472bfef64287738a8",
+        "reviewed_packet_locator": "docs/project-harness/current/review-packet.md",
+        "artifact": "docs/project-harness/tasks/product-6-public-multi-user-hardening/phase-0-rereview.md"
       },
       "plan_path": "docs/project-harness/tasks/product-6-public-multi-user-hardening/plan.md",
       "artifacts": {
-        "branch": "codex/product-6-public-multi-user-hardening"
+        "branch": "codex/product-6-public-multi-user-hardening",
+        "review_packet": "docs/project-harness/current/review-packet.md"
       },
       "lease": {
         "owner": "codex",
