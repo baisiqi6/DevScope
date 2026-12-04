@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { router, publicProcedure } from "../trpc";
-import { getOrCreateCurrentUserId } from "../current-user";
+import { router, authenticatedProcedure } from "../trpc";
+import { resolveRequestUserId } from "../context";
 import {
   externalResourceGroups,
   externalResourceGroupMembers,
@@ -84,7 +85,7 @@ async function requireOwnedResource(db: Db, userId: number, resourceId: number) 
     .limit(1);
 
   if (!row) {
-    throw new Error("外部资源不存在或无权访问");
+    throw new TRPCError({ code: "NOT_FOUND", message: "外部资源不存在或无权访问" });
   }
   return row;
 }
@@ -96,17 +97,17 @@ async function requireOwnedGroup(db: Db, userId: number, groupId: number) {
     .where(and(eq(externalResourceGroups.id, groupId), eq(externalResourceGroups.userId, userId)))
     .limit(1);
   if (!group) {
-    throw new Error("外部资源分组不存在或无权访问");
+    throw new TRPCError({ code: "NOT_FOUND", message: "外部资源分组不存在或无权访问" });
   }
   return group;
 }
 
 export const externalResourcesRouter = router({
-  enableContent: publicProcedure
+  enableContent: authenticatedProcedure
     .input(enableExternalResourceContentInputSchema)
     .output(enableExternalResourceContentOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const row = await requireOwnedResource(ctx.db, userId, input.resourceId);
       if (row.resource.ingestionMode === "content" && row.resource.contentStatus === "not_requested") {
         return {
@@ -118,7 +119,7 @@ export const externalResourcesRouter = router({
         };
       }
       if (row.resource.ingestionMode !== "preview_only" || row.resource.contentStatus !== "not_requested") {
-        throw new Error("该资源已开始正文采集，不能重复启用或回退");
+        throw new TRPCError({ code: "CONFLICT", message: "该资源已开始正文采集，不能重复启用或回退" });
       }
       const [updated] = await ctx.db.update(externalResources)
         .set({ ingestionMode: "content", updatedAt: new Date() })
@@ -146,7 +147,7 @@ export const externalResourcesRouter = router({
             fetchedAt: current.resource.contentFetchedAt?.toISOString() ?? null,
           };
         }
-        throw new Error("该资源已被其他请求启用或开始采集，请刷新后重试");
+        throw new TRPCError({ code: "CONFLICT", message: "该资源已被其他请求启用或开始采集，请刷新后重试" });
       }
       return {
         resourceId: updated.id,
@@ -157,39 +158,39 @@ export const externalResourcesRouter = router({
       };
     }),
 
-  requestContent: publicProcedure
+  requestContent: authenticatedProcedure
     .input(requestExternalResourceContentInputSchema)
     .output(externalResourceContentStatusOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const row = await requireOwnedResource(ctx.db, userId, input.resourceId);
-      if (row.resource.ingestionMode !== "content") throw new Error("该资源未启用正文采集");
+      if (row.resource.ingestionMode !== "content") throw new TRPCError({ code: "CONFLICT", message: "该资源未启用正文采集" });
       await enqueueExternalResourceContentJob(ctx.db, { userId, resourceId: input.resourceId });
       return { resourceId: input.resourceId, status: "pending" as const, error: null, fetchedAt: null };
     }),
 
-  getContentStatus: publicProcedure
+  getContentStatus: authenticatedProcedure
     .input(requestExternalResourceContentInputSchema)
     .output(externalResourceContentStatusOutputSchema)
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const { resource } = await requireOwnedResource(ctx.db, userId, input.resourceId);
       return { resourceId: resource.id, status: resource.contentStatus, error: resource.contentError, fetchedAt: resource.contentFetchedAt?.toISOString() ?? null };
     }),
 
-  readContent: publicProcedure
+  readContent: authenticatedProcedure
     .input(requestExternalResourceContentInputSchema)
     .output(externalResourceContentOutputSchema)
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const { resource } = await requireOwnedResource(ctx.db, userId, input.resourceId);
       const [content] = await ctx.db.select().from(externalResourceContents)
         .where(and(eq(externalResourceContents.resourceId, resource.id), eq(externalResourceContents.userId, userId))).limit(1);
-      if (!content) throw new Error("正文尚未采集");
+      if (!content) throw new TRPCError({ code: "NOT_FOUND", message: "正文尚未采集" });
       return { resourceId: resource.id, status: resource.contentStatus, error: resource.contentError, fetchedAt: resource.contentFetchedAt?.toISOString() ?? null, contentType: content.contentType as "html" | "pdf", text: content.contentText, finalUrl: content.finalUrl };
     }),
 
-  list: publicProcedure
+  list: authenticatedProcedure
     .input(z.object({
       limit: z.number().int().min(1).max(100).default(50),
       offset: z.number().int().min(0).default(0),
@@ -197,7 +198,7 @@ export const externalResourcesRouter = router({
     }).default({}))
     .output(externalResourceOutputSchema.array())
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const rows = await ctx.db
         .select({ resource: externalResources, save: externalResourceSaves })
         .from(externalResources)
@@ -219,19 +220,19 @@ export const externalResourcesRouter = router({
       return rows.map(serializeResource);
     }),
 
-  get: publicProcedure
+  get: authenticatedProcedure
     .input(z.object({ resourceId: z.number().int().positive() }))
     .output(externalResourceOutputSchema)
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       return serializeResource(await requireOwnedResource(ctx.db, userId, input.resourceId));
     }),
 
-  save: publicProcedure
+  save: authenticatedProcedure
     .input(saveExternalResourceInputSchema)
     .output(z.object({ created: z.boolean(), resource: externalResourceOutputSchema }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const canonicalUrl = canonicalizeExternalResourceUrl(input.url);
       const title = input.title ?? new URL(canonicalUrl).hostname;
 
@@ -288,11 +289,11 @@ export const externalResourcesRouter = router({
       });
     }),
 
-  update: publicProcedure
+  update: authenticatedProcedure
     .input(updateExternalResourceInputSchema)
     .output(externalResourceOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedResource(ctx.db, userId, input.resourceId);
       const { resourceId, notes, tags, isRead, isPinned, ...resourceFields } = input;
       const resourcePatch = {
@@ -326,11 +327,11 @@ export const externalResourcesRouter = router({
       return serializeResource(await requireOwnedResource(ctx.db, userId, resourceId));
     }),
 
-  remove: publicProcedure
+  remove: authenticatedProcedure
     .input(z.object({ resourceId: z.number().int().positive() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedResource(ctx.db, userId, input.resourceId);
       await ctx.db.delete(externalResources).where(and(
         eq(externalResources.id, input.resourceId),
@@ -341,8 +342,8 @@ export const externalResourcesRouter = router({
 });
 
 export const externalResourceGroupsRouter = router({
-  list: publicProcedure.output(externalResourceGroupOutputSchema.array()).query(async ({ ctx }) => {
-    const userId = await getOrCreateCurrentUserId(ctx.db);
+  list: authenticatedProcedure.output(externalResourceGroupOutputSchema.array()).query(async ({ ctx }) => {
+    const userId = await resolveRequestUserId(ctx);
     const rows = await ctx.db
       .select({
         id: externalResourceGroups.id,
@@ -376,21 +377,21 @@ export const externalResourceGroupsRouter = router({
     }));
   }),
 
-  create: publicProcedure
+  create: authenticatedProcedure
     .input(z.object({ name: z.string().trim().min(1).max(50), description: z.string().trim().max(500).optional() }))
     .output(externalResourceGroupOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const [group] = await ctx.db.insert(externalResourceGroups).values({ userId, ...input }).returning();
       if (!group) throw new Error("创建外部资源分组失败");
       return { ...group, resourceCount: 0, createdAt: group.createdAt.toISOString(), updatedAt: group.updatedAt.toISOString() };
     }),
 
-  members: publicProcedure
+  members: authenticatedProcedure
     .input(z.object({ groupId: z.number().int().positive() }))
     .output(externalResourceGroupMemberOutputSchema.array())
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedGroup(ctx.db, userId, input.groupId);
       const rows = await ctx.db
         .select({ member: externalResourceGroupMembers, resource: externalResources, save: externalResourceSaves })
@@ -416,11 +417,11 @@ export const externalResourceGroupsRouter = router({
       }));
     }),
 
-  add: publicProcedure
+  add: authenticatedProcedure
     .input(z.object({ groupId: z.number().int().positive(), resourceId: z.number().int().positive() }))
     .output(externalResourceGroupMemberOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedGroup(ctx.db, userId, input.groupId);
       await requireOwnedResource(ctx.db, userId, input.resourceId);
       const [maxOrder] = await ctx.db.select({ max: sql<number>`max(${externalResourceGroupMembers.orderIndex})` })
@@ -450,11 +451,11 @@ export const externalResourceGroupsRouter = router({
       };
     }),
 
-  remove: publicProcedure
+  remove: authenticatedProcedure
     .input(z.object({ groupId: z.number().int().positive(), resourceId: z.number().int().positive() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedGroup(ctx.db, userId, input.groupId);
       await ctx.db.delete(externalResourceGroupMembers).where(and(
         eq(externalResourceGroupMembers.groupId, input.groupId),

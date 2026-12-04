@@ -14,7 +14,7 @@ const t = initTRPC.context<Context>().create();
 
 export const publicProcedure = t.procedure;
 export const authenticatedProcedure = publicProcedure.use(({ ctx, next }) => {
-  if (ctx.authMode !== "invite-beta-slice1") return next();
+  if (ctx.authMode !== "invite-beta") return next();
   const { principal } = ctx;
   if (principal?.kind !== "user") {
     throw new TRPCError({ code: "UNAUTHORIZED", message: "Authentication required" });

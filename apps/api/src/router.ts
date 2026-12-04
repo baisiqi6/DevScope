@@ -10,7 +10,8 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { router, publicProcedure, authenticatedProcedure } from "./trpc";
-import { resolveRequestUserId } from "./context";
+import { resolveOptionalRequestUserId, resolveRequestUserId } from "./context";
+import { rethrowDomainError } from "./domain-error";
 import { createAI, BGEEmbeddingProvider } from "@devscope/ai";
 import {
   semanticSearchRepoChunks,
@@ -21,6 +22,7 @@ import {
   repoChunks,
   createGitHubCollector,
   getReleasesByRepoId,
+  hasConflictingWorkflowJob,
   listWorkflowReportsByRepository,
   workflowExecutions,
   workflowReports,
@@ -49,7 +51,7 @@ import { groupsRouter, groupMembersRouter, groupsQueryRouter } from "./router/gr
 import { graphRouter } from "./router/graph";
 import { discoveryRouter } from "./router/discovery";
 import { externalResourcesRouter, externalResourceGroupsRouter } from "./router/external-resources";
-import { findCurrentUserId, getOrCreateCurrentUserId } from "./current-user";
+import { getOrCreateCurrentUserId } from "./current-user";
 import { v4 as uuidv4 } from "uuid";
 
 const activeRepositoryCollections = new Set<string>();
@@ -106,7 +108,7 @@ async function requireWatchedRepository(
     .limit(1);
 
   if (!association) {
-    throw new Error(`Repository with ID ${repoId} not found`);
+    throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${repoId} not found` });
   }
 }
 
@@ -262,32 +264,32 @@ export const appRouter = router({
     }),
 
   /** 读取仓库删除影响，实际删除前必须由调用方明确确认。 */
-  getRepositoryDeleteImpact: publicProcedure
+  getRepositoryDeleteImpact: authenticatedProcedure
     .input(z.object({ repoId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      return getRepositoryDeleteImpact(ctx.db, userId, input.repoId);
+      const userId = await resolveRequestUserId(ctx);
+      return getRepositoryDeleteImpact(ctx.db, userId, input.repoId).catch(rethrowDomainError);
     }),
 
-  archiveRepository: publicProcedure
+  archiveRepository: authenticatedProcedure
     .input(z.object({ repoId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      return setRepositoryArchived(ctx.db, userId, input.repoId, true);
+      const userId = await resolveRequestUserId(ctx);
+      return setRepositoryArchived(ctx.db, userId, input.repoId, true).catch(rethrowDomainError);
     }),
 
-  unarchiveRepository: publicProcedure
+  unarchiveRepository: authenticatedProcedure
     .input(z.object({ repoId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      return setRepositoryArchived(ctx.db, userId, input.repoId, false);
+      const userId = await resolveRequestUserId(ctx);
+      return setRepositoryArchived(ctx.db, userId, input.repoId, false).catch(rethrowDomainError);
     }),
 
-  deleteRepository: publicProcedure
+  deleteRepository: authenticatedProcedure
     .input(z.object({ repoId: z.number().int().positive(), confirm: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      return deleteRepositoryForUser(ctx.db, userId, input.repoId);
+      const userId = await resolveRequestUserId(ctx);
+      return deleteRepositoryForUser(ctx.db, userId, input.repoId).catch(rethrowDomainError);
     }),
 
   /**
@@ -345,14 +347,14 @@ export const appRouter = router({
    * 获取仓库详情
    * @description 根据 ID 获取单个仓库的详细信息
    */
-  getRepository: publicProcedure
+  getRepository: authenticatedProcedure
     .input(z.object({
       id: z.number(),
     }))
     .output(repositoryDetailSchema)
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       const repoList = await db
         .select({
@@ -371,7 +373,7 @@ export const appRouter = router({
         .limit(1);
 
       if (repoList.length === 0) {
-        throw new Error(`Repository with ID ${input.id} not found`);
+        throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${input.id} not found` });
       }
 
       const { repository: repo, note } = repoList[0];
@@ -419,7 +421,7 @@ export const appRouter = router({
    * 获取仓库健康分析报告历史
    * @description 按当前用户和仓库隔离，最新报告优先
    */
-  getRepositoryHealthReports: publicProcedure
+  getRepositoryHealthReports: authenticatedProcedure
     .input(z.object({
       repoFullName: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "格式应为 owner/repo"),
     }))
@@ -430,7 +432,7 @@ export const appRouter = router({
       createdAt: z.string(),
     })))
     .query(async ({ ctx, input }) => {
-      const userId = await findCurrentUserId(ctx.db);
+      const userId = await resolveOptionalRequestUserId(ctx);
       if (userId === null) {
         return [];
       }
@@ -450,7 +452,7 @@ export const appRouter = router({
    * 获取仓库 Releases
    * @description 根据 ID 获取仓库的 Release 版本列表
    */
-  getReleases: publicProcedure
+  getReleases: authenticatedProcedure
     .input(z.object({
       repoId: z.number(),
       limit: z.number().min(1).max(50).default(10),
@@ -477,7 +479,7 @@ export const appRouter = router({
     })))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       await requireWatchedRepository(db, userId, input.repoId);
       const releases = await getReleasesByRepoId(db, input.repoId, input.limit);
 
@@ -580,21 +582,17 @@ export const appRouter = router({
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
       const userId = await resolveRequestUserId(ctx);
-      const isInviteBeta = ctx.authMode === "invite-beta-slice1";
-      if (!isInviteBeta) await requireWatchedRepository(db, userId, input.repoId);
-      const update = db
+      const [updated] = await db
         .update(userWatchedRepositories)
         .set({ notes: input.note || null, updatedAt: new Date() })
         .where(and(
           eq(userWatchedRepositories.userId, userId),
           eq(userWatchedRepositories.repoId, input.repoId),
-          isInviteBeta ? eq(userWatchedRepositories.isArchived, false) : undefined,
-        ));
-      if (isInviteBeta) {
-        const [updated] = await update.returning({ repoId: userWatchedRepositories.repoId });
-        if (!updated) throw new TRPCError({ code: "NOT_FOUND", message: "Repository not found" });
-      } else {
-        await update;
+          eq(userWatchedRepositories.isArchived, false),
+        ))
+        .returning({ repoId: userWatchedRepositories.repoId });
+      if (!updated) {
+        throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${input.repoId} not found` });
       }
       return { success: true };
     }),
@@ -654,7 +652,7 @@ export const appRouter = router({
   /**
    * 查询分析执行状态
    */
-  getAnalysisStatus: publicProcedure
+  getAnalysisStatus: authenticatedProcedure
     .input(z.object({
       executionId: z.string().min(1),
     }))
@@ -668,9 +666,9 @@ export const appRouter = router({
       completedAt: z.string().nullable(),
     }))
     .query(async ({ ctx, input }) => {
-      const userId = await findCurrentUserId(ctx.db);
+      const userId = await resolveOptionalRequestUserId(ctx);
       if (userId === null) {
-        throw new Error("执行记录不存在");
+        throw new TRPCError({ code: "NOT_FOUND", message: "执行记录不存在" });
       }
 
       const [row] = await ctx.db
@@ -692,8 +690,8 @@ export const appRouter = router({
         )
         .limit(1);
 
-      if (!row) {
-        throw new Error("执行记录不存在");
+      if (!row || await hasConflictingWorkflowJob(ctx.db, input.executionId, userId)) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "执行记录不存在" });
       }
 
       return {
@@ -710,7 +708,7 @@ export const appRouter = router({
   /**
    * 获取健康度报告
    */
-  getHealthReport: publicProcedure
+  getHealthReport: authenticatedProcedure
     .input(z.object({
       executionId: z.string().min(1),
     }))
@@ -722,7 +720,7 @@ export const appRouter = router({
       createdAt: z.string(),
     }).nullable())
     .query(async ({ ctx, input }) => {
-      const userId = await findCurrentUserId(ctx.db);
+      const userId = await resolveOptionalRequestUserId(ctx);
       if (userId === null) {
         return null;
       }
@@ -736,6 +734,10 @@ export const appRouter = router({
           createdAt: workflowReports.createdAt,
         })
         .from(workflowReports)
+        .innerJoin(workflowExecutions, and(
+          eq(workflowExecutions.executionId, workflowReports.executionId),
+          eq(workflowExecutions.userId, workflowReports.userId),
+        ))
         .where(
           and(
             eq(workflowReports.executionId, input.executionId),
@@ -744,7 +746,7 @@ export const appRouter = router({
         )
         .limit(1);
 
-      if (!row) {
+      if (!row || await hasConflictingWorkflowJob(ctx.db, input.executionId, userId)) {
         return null;
       }
 
@@ -761,13 +763,13 @@ export const appRouter = router({
    * 获取仓库向量化状态
    * @description 查询仓库的向量化进度和状态
    */
-  getEmbeddingStatus: publicProcedure
+  getEmbeddingStatus: authenticatedProcedure
     .input(z.object({
       repoId: z.number(),
     }))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       await requireWatchedRepository(db, userId, input.repoId);
 
       const repoList = await db
@@ -786,7 +788,7 @@ export const appRouter = router({
         .limit(1);
 
       if (repoList.length === 0) {
-        throw new Error(`Repository with ID ${input.repoId} not found`);
+        throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${input.repoId} not found` });
       }
 
       const repo = repoList[0];
@@ -807,13 +809,13 @@ export const appRouter = router({
    * 同步仓库向量化状态
    * @description 检查 repo_chunks 表中的 embedding 数据，更新 repositories 表的状态
    */
-  syncEmbeddingStatus: publicProcedure
+  syncEmbeddingStatus: authenticatedProcedure
     .input(z.object({
       repoId: z.number().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       if (input.repoId !== undefined) {
         await requireWatchedRepository(db, userId, input.repoId);

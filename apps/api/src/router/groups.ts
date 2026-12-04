@@ -8,7 +8,8 @@
  */
 
 import { z } from "zod";
-import { router, publicProcedure } from "../trpc";
+import { TRPCError } from "@trpc/server";
+import { router, authenticatedProcedure } from "../trpc";
 import {
   repositoryGroups,
   groupMembers,
@@ -23,7 +24,8 @@ import {
   normalizeRepositoryGroupCount,
   reorderRepositoryGroupSiblings,
 } from "@devscope/db";
-import { getOrCreateCurrentUserId } from "../current-user";
+import { resolveRequestUserId } from "../context";
+import { rethrowDomainError } from "../domain-error";
 import {
   createGroupSchema,
   updateGroupSchema,
@@ -40,7 +42,15 @@ import { eq, and, desc, inArray, or, ilike, sql } from "drizzle-orm";
 
 export { normalizeRepositoryGroupCount } from "@devscope/db";
 
-async function requireOwnedGroup(db: Db, userId: number, groupId: number): Promise<void> {
+const MAX_GROUP_BATCH_SIZE = 200;
+
+function requireGroupBatchSize(size: number): void {
+  if (size > MAX_GROUP_BATCH_SIZE) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "单次批量操作不能超过 200 项" });
+  }
+}
+
+async function requireOwnedGroup(db: Pick<Db, "select">, userId: number, groupId: number): Promise<void> {
   const [group] = await db
     .select({ id: repositoryGroups.id })
     .from(repositoryGroups)
@@ -48,27 +58,26 @@ async function requireOwnedGroup(db: Db, userId: number, groupId: number): Promi
     .limit(1);
 
   if (!group) {
-    throw new Error("分组不存在或无权访问");
+    throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
   }
 }
 
 async function requireOwnedRepositories(
-  db: Db,
+  db: Pick<Db, "select">,
   userId: number,
   repoIds: number[],
 ): Promise<void> {
-  const uniqueRepoIds = [...new Set(repoIds)];
   const rows = await db
     .select({ repoId: userWatchedRepositories.repoId })
     .from(userWatchedRepositories)
     .where(and(
       eq(userWatchedRepositories.userId, userId),
-      inArray(userWatchedRepositories.repoId, uniqueRepoIds),
+      inArray(userWatchedRepositories.repoId, repoIds),
       eq(userWatchedRepositories.isArchived, false),
     ));
 
-  if (rows.length !== uniqueRepoIds.length) {
-    throw new Error("部分仓库不存在或无权访问");
+  if (rows.length !== repoIds.length) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "部分仓库不存在或无权访问" });
   }
 }
 
@@ -80,10 +89,10 @@ export const groupsRouter = router({
   /**
    * 获取所有分组
    */
-  getAll: publicProcedure
+  getAll: authenticatedProcedure
     .query(async ({ ctx }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       const tree = await listRepositoryGroupTree(db, userId);
       const flat: Array<Omit<(typeof tree)[number], "children">> = [];
       const visit = (nodes: typeof tree) => {
@@ -98,29 +107,29 @@ export const groupsRouter = router({
     }),
 
   /** 获取当前用户的完整分组树。 */
-  getTree: publicProcedure.query(async ({ ctx }) => {
-    const userId = await getOrCreateCurrentUserId(ctx.db);
+  getTree: authenticatedProcedure.query(async ({ ctx }) => {
+    const userId = await resolveRequestUserId(ctx);
     return listRepositoryGroupTree(ctx.db, userId);
   }),
 
   /** 获取当前分组及全部后代仓库的去重聚合视图。 */
-  getAggregateWithMembers: publicProcedure
+  getAggregateWithMembers: authenticatedProcedure
     .input(aggregateGroupMembersInputSchema)
     .query(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const view = await getAggregateRepositoryGroupView(ctx.db, userId, input.groupId);
-      if (!view) throw new Error("分组不存在或无权访问");
+      if (!view) throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
       return view;
     }),
 
   /**
    * 获取分组及其成员
    */
-  getWithMembers: publicProcedure
+  getWithMembers: authenticatedProcedure
     .input(z.object({ groupId: z.number() }))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       // 获取分组信息
       const [group] = await db
@@ -134,7 +143,7 @@ export const groupsRouter = router({
         );
 
       if (!group) {
-        throw new Error("分组不存在");
+        throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在" });
       }
 
       // 获取分组成员
@@ -212,13 +221,13 @@ export const groupsRouter = router({
   /**
    * 创建分组
    */
-  create: publicProcedure
+  create: authenticatedProcedure
     .input(createGroupSchema)
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
-      const group = await createRepositoryGroup(db, { userId, ...input });
+      const group = await createRepositoryGroup(db, { userId, ...input }).catch(rethrowDomainError);
 
       return {
         ...group,
@@ -229,21 +238,21 @@ export const groupsRouter = router({
     }),
 
   /** 移动分组到另一个父级；null 表示移动到根级。 */
-  move: publicProcedure
+  move: authenticatedProcedure
     .input(moveGroupSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      return moveRepositoryGroup(ctx.db, userId, input.groupId, input.parentId);
+      const userId = await resolveRequestUserId(ctx);
+      return moveRepositoryGroup(ctx.db, userId, input.groupId, input.parentId).catch(rethrowDomainError);
     }),
 
   /**
    * 更新分组
    */
-  update: publicProcedure
+  update: authenticatedProcedure
     .input(updateGroupSchema)
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       // 验证分组属于当前用户
       const [existing] = await db
@@ -257,7 +266,7 @@ export const groupsRouter = router({
         );
 
       if (!existing) {
-        throw new Error("分组不存在");
+        throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在" });
       }
 
       // 构建更新数据
@@ -273,20 +282,21 @@ export const groupsRouter = router({
       const [group] = await db
         .update(repositoryGroups)
         .set(updateData)
-        .where(eq(repositoryGroups.id, input.groupId))
+        .where(and(eq(repositoryGroups.id, input.groupId), eq(repositoryGroups.userId, userId)))
         .returning();
 
+      if (!group) throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在" });
       return group;
     }),
 
   /**
    * 删除分组（级联删除成员）
    */
-  delete: publicProcedure
+  delete: authenticatedProcedure
     .input(z.object({ groupId: z.number().int().positive(), confirm: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       // 验证分组属于当前用户
       const [existing] = await db
@@ -300,7 +310,7 @@ export const groupsRouter = router({
         );
 
       if (!existing) {
-        throw new Error("分组不存在");
+        throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在" });
       }
 
       const [child] = await db
@@ -312,12 +322,12 @@ export const groupsRouter = router({
         ))
         .limit(1);
       if (child) {
-        throw new Error("分组包含子分组，不能删除");
+        throw new TRPCError({ code: "CONFLICT", message: "分组包含子分组，不能删除" });
       }
 
       await db
         .delete(repositoryGroups)
-        .where(eq(repositoryGroups.id, input.groupId));
+        .where(and(eq(repositoryGroups.id, input.groupId), eq(repositoryGroups.userId, userId)));
 
       return { success: true };
     }),
@@ -325,27 +335,29 @@ export const groupsRouter = router({
   /**
    * 重新排序分组
    */
-  reorder: publicProcedure
+  reorder: authenticatedProcedure
     .input(reorderGroupsSchema)
     .mutation(async ({ ctx, input }) => {
+      requireGroupBatchSize(input.groupIds.length);
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
-      await reorderRepositoryGroupSiblings(db, userId, null, input.groupIds);
+      await reorderRepositoryGroupSiblings(db, userId, null, input.groupIds).catch(rethrowDomainError);
       return { success: true };
     }),
 
   /** 按完整兄弟集合重新排序。 */
-  reorderSiblings: publicProcedure
+  reorderSiblings: authenticatedProcedure
     .input(reorderGroupSiblingsSchema)
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      requireGroupBatchSize(input.groupIds.length);
+      const userId = await resolveRequestUserId(ctx);
       await reorderRepositoryGroupSiblings(
         ctx.db,
         userId,
         input.parentId,
         input.groupIds,
-      );
+      ).catch(rethrowDomainError);
       return { success: true };
     }),
 });
@@ -354,28 +366,13 @@ export const groupMembersRouter = router({
   /**
    * 添加仓库到分组
    */
-  add: publicProcedure
+  add: authenticatedProcedure
     .input(addGroupMemberSchema)
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedGroup(db, userId, input.groupId);
       await requireOwnedRepositories(db, userId, [input.repoId]);
-
-      // 检查是否已存在
-      const [existing] = await db
-        .select()
-        .from(groupMembers)
-        .where(
-          and(
-            eq(groupMembers.groupId, input.groupId),
-            eq(groupMembers.repoId, input.repoId)
-          )
-        );
-
-      if (existing) {
-        throw new Error("仓库已在该分组中");
-      }
 
       // 获取最大 orderIndex
       const [maxOrder] = await db
@@ -390,15 +387,17 @@ export const groupMembersRouter = router({
           repoId: input.repoId,
           orderIndex: (maxOrder?.max ?? -1) + 1,
         })
+        .onConflictDoNothing({ target: [groupMembers.groupId, groupMembers.repoId] })
         .returning();
 
+      if (!member) throw new TRPCError({ code: "CONFLICT", message: "仓库已在该分组中" });
       return member;
     }),
 
   /**
    * 从分组中移除仓库
    */
-  remove: publicProcedure
+  remove: authenticatedProcedure
     .input(
       z.object({
         groupId: z.number(),
@@ -407,7 +406,7 @@ export const groupMembersRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       await requireOwnedGroup(db, userId, input.groupId);
 
       await db
@@ -425,76 +424,72 @@ export const groupMembersRouter = router({
   /**
    * 移动仓库到另一个分组
    */
-  move: publicProcedure
+  move: authenticatedProcedure
     .input(moveGroupMemberSchema)
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
-      await requireOwnedGroup(db, userId, input.fromGroupId);
-      await requireOwnedGroup(db, userId, input.toGroupId);
-      await requireOwnedRepositories(db, userId, [input.repoId]);
+      const userId = await resolveRequestUserId(ctx);
+      return db.transaction(async (tx) => {
+        await requireOwnedGroup(tx, userId, input.fromGroupId);
+        await requireOwnedGroup(tx, userId, input.toGroupId);
+        await requireOwnedRepositories(tx, userId, [input.repoId]);
 
-      // 获取原成员记录
-      const [member] = await db
-        .select()
-        .from(groupMembers)
-        .where(
-          and(
-            eq(groupMembers.groupId, input.fromGroupId),
-            eq(groupMembers.repoId, input.repoId)
-          )
-        );
+        const [member] = await tx
+          .select({ id: groupMembers.id })
+          .from(groupMembers)
+          .where(and(eq(groupMembers.groupId, input.fromGroupId), eq(groupMembers.repoId, input.repoId)))
+          .for("update");
+        if (!member) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "仓库不在原分组中" });
+        }
 
-      if (!member) {
-        throw new Error("仓库不在原分组中");
-      }
+        const [maxOrder] = await tx
+          .select({ max: sql<number>`MAX(${groupMembers.orderIndex})` })
+          .from(groupMembers)
+          .where(eq(groupMembers.groupId, input.toGroupId));
 
-      // 删除原记录
-      await db.delete(groupMembers).where(eq(groupMembers.id, member.id));
+        const [newMember] = await tx
+          .insert(groupMembers)
+          .values({
+            groupId: input.toGroupId,
+            repoId: input.repoId,
+            orderIndex: (maxOrder?.max ?? -1) + 1,
+          })
+          .onConflictDoNothing({ target: [groupMembers.groupId, groupMembers.repoId] })
+          .returning();
+        if (!newMember) {
+          throw new TRPCError({ code: "CONFLICT", message: "仓库已在该分组中" });
+        }
 
-      // 获取目标分组的最大 orderIndex
-      const [maxOrder] = await db
-        .select({ max: sql<number>`MAX(${groupMembers.orderIndex})` })
-        .from(groupMembers)
-        .where(eq(groupMembers.groupId, input.toGroupId));
-
-      // 在新分组中创建记录
-      const [newMember] = await db
-        .insert(groupMembers)
-        .values({
-          groupId: input.toGroupId,
-          repoId: input.repoId,
-          orderIndex: (maxOrder?.max ?? -1) + 1,
-        })
-        .returning();
-
-      return newMember;
+        await tx.delete(groupMembers).where(eq(groupMembers.id, member.id));
+        return newMember;
+      });
     }),
 
   /**
    * 设置分组内仓库顺序
    */
-  reorder: publicProcedure
+  reorder: authenticatedProcedure
     .input(reorderGroupMembersSchema)
     .mutation(async ({ ctx, input }) => {
-      const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
-      await requireOwnedGroup(db, userId, input.groupId);
-      await requireOwnedRepositories(db, userId, input.repoIds);
+      requireGroupBatchSize(input.repoIds.length);
+      if (new Set(input.repoIds).size !== input.repoIds.length) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "排序列表不能包含重复仓库" });
+      }
 
-      await Promise.all(
-        input.repoIds.map((repoId, index) =>
-          db
+      const db = ctx.db;
+      const userId = await resolveRequestUserId(ctx);
+      await db.transaction(async (tx) => {
+        await requireOwnedGroup(tx, userId, input.groupId);
+        await requireOwnedRepositories(tx, userId, input.repoIds);
+
+        for (const [index, repoId] of input.repoIds.entries()) {
+          await tx
             .update(groupMembers)
             .set({ orderIndex: index })
-            .where(
-              and(
-                eq(groupMembers.groupId, input.groupId),
-                eq(groupMembers.repoId, repoId)
-              )
-            )
-        )
-      );
+            .where(and(eq(groupMembers.groupId, input.groupId), eq(groupMembers.repoId, repoId)));
+        }
+      });
 
       return { success: true };
     }),
@@ -502,33 +497,37 @@ export const groupMembersRouter = router({
   /**
    * 批量添加仓库到分组
    */
-  batchAdd: publicProcedure
+  batchAdd: authenticatedProcedure
     .input(batchAddGroupMembersSchema)
     .mutation(async ({ ctx, input }) => {
+      requireGroupBatchSize(input.repoIds.length);
+      const uniqueRepoIds = [...new Set(input.repoIds)];
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
-      await requireOwnedGroup(db, userId, input.groupId);
-      await requireOwnedRepositories(db, userId, input.repoIds);
+      const userId = await resolveRequestUserId(ctx);
+      await db.transaction(async (tx) => {
+        await requireOwnedGroup(tx, userId, input.groupId);
+        await requireOwnedRepositories(tx, userId, uniqueRepoIds);
 
-      // 获取最大 orderIndex
-      const [maxOrder] = await db
-        .select({ max: sql<number>`MAX(${groupMembers.orderIndex})` })
-        .from(groupMembers)
-        .where(eq(groupMembers.groupId, input.groupId));
+        // 获取最大 orderIndex
+        const [maxOrder] = await tx
+          .select({ max: sql<number>`MAX(${groupMembers.orderIndex})` })
+          .from(groupMembers)
+          .where(eq(groupMembers.groupId, input.groupId));
 
-      let orderIndex = (maxOrder?.max ?? -1) + 1;
+        let orderIndex = (maxOrder?.max ?? -1) + 1;
 
-      // 批量插入（忽略已存在的）
-      for (const repoId of input.repoIds) {
-        await db
-          .insert(groupMembers)
-          .values({
-            groupId: input.groupId,
-            repoId,
-            orderIndex: orderIndex++,
-          })
-          .onConflictDoNothing();
-      }
+        // 批量插入（忽略已存在的）
+        for (const repoId of uniqueRepoIds) {
+          await tx
+            .insert(groupMembers)
+            .values({
+              groupId: input.groupId,
+              repoId,
+              orderIndex: orderIndex++,
+            })
+            .onConflictDoNothing();
+        }
+      });
 
       return { success: true };
     }),
@@ -541,11 +540,11 @@ export const groupsQueryRouter = router({
   /**
    * 获取仓库所属的所有分组
    */
-  getRepoGroups: publicProcedure
+  getRepoGroups: authenticatedProcedure
     .input(z.object({ repoId: z.number() }))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       // 获取仓库所属的分组成员记录
       const members = await db
@@ -584,9 +583,9 @@ export const groupsQueryRouter = router({
   /**
    * 获取未分组的仓库
    */
-  getUngroupedRepos: publicProcedure.query(async ({ ctx }) => {
+  getUngroupedRepos: authenticatedProcedure.query(async ({ ctx }) => {
     const db = ctx.db;
-    const userId = await getOrCreateCurrentUserId(db);
+    const userId = await resolveRequestUserId(ctx);
 
     // 用户仓库关联是可见性边界；只排除当前用户已经分组的仓库。
     return db
@@ -632,11 +631,11 @@ export const groupsQueryRouter = router({
   /**
    * 搜索分组
    */
-  searchGroups: publicProcedure
+  searchGroups: authenticatedProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       return db
         .select()

@@ -7,25 +7,32 @@
  * @module workflow-status
  */
 
-import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { createDb, workflowExecutions } from "@devscope/db";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import { createDb, hasConflictingWorkflowJob, workflowExecutions } from "@devscope/db";
 import { and, eq } from "drizzle-orm";
 import { getOrCreateCurrentUserId } from "../current-user";
+import { inviteBetaReadPreflight, readRequestSession, touchRequestSession, type InviteBetaConfig } from "../auth-routes";
 
-// ============================================================================
-// 路由注册
-// ============================================================================
+export const safeExecutionId = /^[a-zA-Z0-9_-]{1,128}$/;
 
-/**
- * 注册工作流状态查询路由
- */
-export async function registerWorkflowStatusRoute(fastify: FastifyInstance): Promise<void> {
-  fastify.get("/api/workflow/status/:executionId", async (req: FastifyRequest, reply: FastifyReply) => {
+export async function registerWorkflowStatusRoute(
+  fastify: FastifyInstance,
+  { inviteBeta }: { inviteBeta?: InviteBetaConfig } = {},
+): Promise<void> {
+  const path = "/api/workflow/status/:executionId";
+  const handler = async (req: FastifyRequest, reply: FastifyReply) => {
     const { executionId } = req.params as { executionId: string };
 
     try {
-      const db = createDb();
-      const userId = await getOrCreateCurrentUserId(db);
+      if (inviteBeta && !safeExecutionId.test(executionId)) {
+        return reply.code(400).send({ error: "INVALID_REQUEST" });
+      }
+      const active = inviteBeta ? await readRequestSession(req, inviteBeta) : null;
+      if (inviteBeta && !active) {
+        return reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+      }
+      const db = inviteBeta?.db ?? createDb();
+      const userId = active?.principal.userId ?? await getOrCreateCurrentUserId(db);
 
       const rows = await db
         .select({
@@ -44,7 +51,7 @@ export async function registerWorkflowStatusRoute(fastify: FastifyInstance): Pro
         ))
         .limit(1);
 
-      if (rows.length === 0) {
+      if (rows.length === 0 || await hasConflictingWorkflowJob(db, executionId, userId)) {
         return reply.status(404).send({
           error: "Execution not found",
           executionId,
@@ -52,7 +59,7 @@ export async function registerWorkflowStatusRoute(fastify: FastifyInstance): Pro
       }
 
       const row = rows[0];
-      return reply.send({
+      const status = {
         executionId: row.executionId,
         status: row.status,
         workflowType: row.workflowType,
@@ -60,15 +67,23 @@ export async function registerWorkflowStatusRoute(fastify: FastifyInstance): Pro
         startedAt: row.startedAt.toISOString(),
         completedAt: row.completedAt?.toISOString() ?? null,
         hasReport: row.result !== null,
-      });
+      };
+      if (inviteBeta && active) await touchRequestSession(inviteBeta, active.sessionToken);
+      return reply.send(status);
     } catch (error) {
+      if (inviteBeta) return reply.code(500).send({ error: "INTERNAL_SERVER_ERROR" });
       console.error("[WorkflowStatus] Failed to query status:", error);
       return reply.status(500).send({
         error: "Failed to query workflow status",
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  });
+  };
 
+  if (inviteBeta) {
+    fastify.all(path, { onRequest: inviteBetaReadPreflight }, handler);
+    return;
+  }
+  fastify.get(path, handler);
   console.log("[WorkflowStatus] Route registered at GET /api/workflow/status/:executionId");
 }
