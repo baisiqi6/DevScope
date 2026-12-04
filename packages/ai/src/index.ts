@@ -884,7 +884,7 @@ export function createBGEEmbedding(config?: BGEEmbeddingConfig): BGEEmbeddingPro
  * 文本分块配置
  */
 export interface TextChunkerConfig {
-  /** 每个分块的最大 token 数（默认：500） */
+  /** 每个分块的目标 token 上限（默认：500，短尾部可并入） */
   maxTokens?: number;
   /** 分块之间的重叠 token 数（默认：50） */
   overlapTokens?: number;
@@ -923,8 +923,10 @@ export class TextChunker {
   private overlapTokens: number;
 
   constructor(config: TextChunkerConfig = {}) {
-    this.maxTokens = config.maxTokens || 500;
-    this.overlapTokens = config.overlapTokens || 50;
+    const maxTokens = Math.floor(config.maxTokens ?? 500);
+    this.maxTokens = Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 500;
+    const overlapTokens = Math.floor(config.overlapTokens ?? 50);
+    this.overlapTokens = Math.min(Math.max(0, Number.isNaN(overlapTokens) ? 50 : overlapTokens), this.maxTokens - 1);
   }
 
   /**
@@ -943,59 +945,72 @@ export class TextChunker {
     sourceId?: string,
     chunkType?: string
   ): TextChunk[] {
-    if (!text || text.trim().length === 0) {
+    const normalized = text.trim();
+    if (normalized.length === 0) {
       return [];
     }
 
-    // 如果文本小于最大长度，直接返回单个分块
     const maxChars = this.maxTokens * 4;
-    if (text.length <= maxChars) {
+    if (normalized.length <= maxChars) {
       return [{
-        content: text.trim(),
+        content: normalized,
         chunkType: chunkType || "description",
         sourceId,
         chunkIndex: 0,
-        tokenCount: this.estimateTokens(text),
+        tokenCount: this.estimateTokens(normalized),
       }];
     }
 
     const chunks: TextChunk[] = [];
     const overlapChars = this.overlapTokens * 4;
+    const minTailChars = Math.min(Math.max(overlapChars, 1), Math.floor(maxChars / 4));
+    const minSplitPos = Math.max(overlapChars + 1, Math.floor(maxChars * 0.5));
 
     let currentIndex = 0;
-    let chunkIndex = 0;
+    while (currentIndex < normalized.length) {
+      let end = Math.min(currentIndex + maxChars, normalized.length);
+      if (end < normalized.length) {
+        let paragraphEnd: number | undefined;
+        let lineEnd: number | undefined;
+        let sentenceEnd: number | undefined;
+        let whitespaceEnd: number | undefined;
 
-    while (currentIndex < text.length) {
-      // 提取当前分块
-      let chunkText = text.slice(currentIndex, currentIndex + maxChars);
-
-      // 尝试在句子边界分割（更自然）
-      if (currentIndex + maxChars < text.length) {
-        const lastPeriod = chunkText.lastIndexOf(".");
-        const lastNewline = chunkText.lastIndexOf("\n");
-
-        // 优先在句号、换行符处分割
-        let splitPos = Math.max(lastPeriod, lastNewline);
-
-        if (splitPos > 0) {
-          chunkText = chunkText.slice(0, splitPos + 1);
+        // 从窗口末尾倒找，保留各类边界中最靠后的一个。
+        for (let i = end - 1; i >= currentIndex + minSplitPos; i--) {
+          const char = normalized[i];
+          if (char === "\n") {
+            if (i + 1 < end && normalized[i + 1] === "\n") {
+              paragraphEnd = i + 2;
+              break;
+            }
+            lineEnd ??= i + 1;
+          } else if (/[。！？]/.test(char) || (/[.!?]/.test(char) && /\s/.test(normalized[i + 1]))) {
+            sentenceEnd ??= i + 1;
+          }
+          if (/\s/.test(char)) whitespaceEnd ??= i + 1;
         }
+        end = paragraphEnd ?? lineEnd ?? sentenceEnd ?? whitespaceEnd ?? end;
+        if (normalized.length - end <= minTailChars) end = normalized.length;
       }
 
-      const tokenCount = this.estimateTokens(chunkText);
+      const content = normalized.slice(currentIndex, end).trim();
+      if (content.length > 0) {
+        chunks.push({
+          content,
+          chunkType: chunkType || "description",
+          sourceId,
+          chunkIndex: chunks.length,
+          tokenCount: this.estimateTokens(content),
+        });
+      }
+      if (end === normalized.length) break;
 
-      chunks.push({
-        content: chunkText.trim(),
-        chunkType: chunkType || "description",
-        sourceId,
-        chunkIndex,
-        tokenCount,
-      });
-
-      // 移动到下一个分块（考虑重叠）
-      const step = Math.max(1, chunkText.length - overlapChars);
-      currentIndex += step;
-      chunkIndex++;
+      let nextIndex = Math.max(currentIndex + 1, end - overlapChars);
+      if (nextIndex < end && /\S/.test(normalized[nextIndex - 1]) && /\S/.test(normalized[nextIndex])) {
+        while (nextIndex < end && /\S/.test(normalized[nextIndex])) nextIndex++;
+        while (nextIndex < end && /\s/.test(normalized[nextIndex])) nextIndex++;
+      }
+      currentIndex = nextIndex;
     }
 
     return chunks;

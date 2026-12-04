@@ -1,13 +1,15 @@
 # DevScope Harness 进展
 
-> 更新时间：2026-11-11（UTC）
-> 生产运行基线：HTTPS 配置 PR #80 已部署，server HEAD `e577c1e9eb9045ed74a1ed725516d1f19564a810`；三业务镜像仍为 `791ebab9fd68f0e6866631d6450edec78134e660`，本次未重建
+> 更新时间：2026-12-04（UTC）
+> 生产运行基线：PR #83（Issue #82 语义搜索分块与检索修复）已通过 run `47291104370` 部署，server HEAD 与三业务镜像（`api`/`web`/`worker`）均为 `4a3d0d756f6317844059dd93cd282b8169b2b957`（`:rollback` 锚点 `791ebab9fd68f0e6866631d6450edec78134e660`）；无数据库迁移
 > 部署形态：Standalone
-> 当前状态：生产仍是单用户 HTTPS 私有版。Issue #79 已收口；邀请制内测仅完成本地 Phase 0 计划复审，未启动代码实现。历史 dogfood 状态以对应 Issue/回执为准。
+> 当前状态：生产仍是单用户 HTTPS 私有版（Issue #82 已上线验收关闭）；邀请制多用户内测（`product-6-public-multi-user-hardening`）已完成 Phase 0 独立复审并在 Issue #85 登记认领，正在隔离分支推进 Phase 1 第一切片实现。历史 dogfood 状态以对应 GitHub Issue/回执为准。
 
 ## 当前状态
 
-2026-11-11（UTC）：邀请制内测复用既有 `product-6-public-multi-user-hardening`。本人负责、小范围熟人试用已确认；在隔离分支修订 [唯一计划](tasks/product-6-public-multi-user-hardening/plan.md)，[独立复审](tasks/product-6-public-multi-user-hardening/phase-0-rereview.md) 已按实际计划与 packet 哈希登记。静态矩阵覆盖 64 个 tRPC procedure、7 条 Fastify 路径、3 个 Next handler 与 2 条 rewrite。未执行产品或 OAuth 真实验收，不代表已实现。任务保持 `todo`、无 owner；只读远端核查未发现同类活动 PR，尚未公开登记认领。
+2026-12-04（UTC）：PR #83（`4a3d0d756f6317844059dd93cd282b8169b2b957`）通过本地四门禁、OMP `glm-5.4` 异构只读审查 `APPROVE` 与 required `quality`/`integration` 后合入 `main`，并经受控部署 run `47291104370` 无迁移上线。服务器 HEAD、三业务镜像 revision 与目标 SHA 一致，`:rollback` 保留 `791ebab9`，`devscope-postgres`/`devscope-nginx`/`devscope-https` 未重建且健康；内部与公网 HTTPS 401/200 访问控制复核通过。随后经官方 API 受控串行重切并重向量化全部 170 个活跃正式仓库（总 chunks 由 138,123 降至 4,259，瘦身 96.92%），按 Issue #82 同口径复测全部 170 仓 1,589 条 Top-10 命中达成 0 空块、0 微碎块、170/170 干净，Issue #82 已关闭。
+
+2026-11-11（UTC）：邀请制内测复用既有 `product-6-public-multi-user-hardening`。本人负责、小范围熟人试用已确认；在隔离分支修订 [唯一计划](tasks/product-6-public-multi-user-hardening/plan.md)，[独立复审](tasks/product-6-public-multi-user-hardening/phase-0-rereview.md) 已按实际计划与 packet 哈希登记。静态矩阵覆盖 64 个 tRPC procedure、7 条 Fastify 路径、3 个 Next handler 与 2 条 rewrite。未执行产品或 OAuth 真实验收，不代表已实现。2026-12-04 获用户开工授权并登记工程 Issue #85 后进入第一切片隔离实现。
 
 2026-10-28（UTC）：PR #80通过required quality/integration与独立发布前审查后完成配置-only生产接入。`devscope.cn`/`www.devscope.cn` 可信HTTPS、认证首页/API/同源前端API/17静态资源、HTTP308、真实renew dry-run及服务器timer已验证；原五容器ID/image/StartedAt、原auth/.env/Compose和共享路由保持不变。初次离线镜像引用、一次CAA查询失败与SSH stdin问题均安全定位恢复，详细事实见 [verification](tasks/issue-79/verification.md)。独立生产Reviewer APPROVE并通过exact-packet gate，Harness已关闭；不把三业务镜像描述为本轮重建，不称未来真实到期换证已发生。备案号页脚留待独立Web发布。
 

@@ -717,6 +717,10 @@ export async function deleteRepoChunksByRepoId(
   await db.delete(repoChunks).where(eq(repoChunks.repoId, repoId));
 }
 
+const MIN_SEMANTIC_CHUNK_CHARS = 40;
+// btrim 默认只去普通空格，这里与 JavaScript trim() 使用相同的空白字符。
+const CHUNK_TRIM_CHARS = " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
 /**
  * 语义搜索仓库内容
  *
@@ -732,18 +736,34 @@ export async function semanticSearchRepoChunks(
   embedding: number[],
   limit: number = 5
 ): Promise<RepoChunk[]> {
-  // 使用 pgvector 的 cosine distance 进行相似度搜索
-  // 将 embedding 数组转换为向量字面量格式: '[x1,x2,x3,...]'
-  const vectorLiteral = `'[${embedding.join(",")}]'`;
+  if (limit <= 0 || embedding.length === 0) return [];
+  if (!embedding.every(Number.isFinite)) {
+    throw new Error("Query embedding must contain only finite numbers");
+  }
 
-  const results = await db
+  const vectorLiteral = `[${embedding.join(",")}]`;
+  const candidateLimit = Math.min(Math.max(limit * 4, 20), 100);
+  const contentLength = sql`length(btrim(${repoChunks.content}, ${CHUNK_TRIM_CHARS}))`;
+  const findCandidates = (allowShort: boolean) => db
     .select()
     .from(repoChunks)
-    .where(eq(repoChunks.repoId, repoId))
-    .orderBy(sql`${repoChunks.embedding} <=> ${sql.raw(vectorLiteral)}::vector`)
-    .limit(limit);
+    .where(and(
+      eq(repoChunks.repoId, repoId),
+      isNotNull(repoChunks.embedding),
+      allowShort ? sql`${contentLength} > 0` : sql`${contentLength} >= ${MIN_SEMANTIC_CHUNK_CHARS}`,
+    ))
+    .orderBy(sql`${repoChunks.embedding} <=> ${vectorLiteral}::vector`)
+    .limit(candidateLimit);
 
-  return results;
+  const primary = await findCandidates(false);
+  const candidates = primary.length > 0 ? primary : await findCandidates(true);
+  const seen = new Set<string>();
+  return candidates.filter(({ content }) => {
+    const key = content.trim();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, limit);
 }
 
 // ============================================================================

@@ -11,6 +11,7 @@ import {
   markEmbeddingFailedForVersion,
   poolRepositoryEmbeddingForCurrentVersion,
   reconcileRepositoryEmbeddingStatus,
+  semanticSearchRepoChunks,
   updateEmbeddingProgressForVersion,
   type RepositoryCollectionSnapshot,
 } from "./collection";
@@ -19,6 +20,17 @@ const connectionString = process.env.TEST_DATABASE_URL;
 const describeIntegration = connectionString ? describe : describe.skip;
 const PREFIX = "atomic-test/";
 const VECTOR_DIMENSIONS = 1024;
+
+function searchChunks(rows: Array<[content: string, embedding: number[] | null]>): RepositoryCollectionSnapshot["chunks"] {
+  return rows.map(([content, embedding], chunkIndex) => ({
+    content,
+    embedding,
+    chunkIndex,
+    chunkType: "readme",
+    sourceId: null,
+    tokenCount: Math.ceil(content.length / 4),
+  }));
+}
 
 function release(id: bigint, label: string) {
   return {
@@ -114,6 +126,48 @@ describeIntegration("atomic repository collection on PostgreSQL", () => {
   afterAll(async () => {
     await clean();
     await pool.end();
+  });
+
+  it("语义搜索排除脏块并按相似度返回去重后的正常块", async () => {
+    const vector = new Array<number>(VECTOR_DIMENSIONS).fill(1);
+    const farther = vector.map((value, index) => index % 2 === 0 ? value : -value);
+    const first = "README explains how to configure the project.";
+    const second = "b".repeat(40);
+    const { repository } = await commitRepositoryCollectionSnapshot(db, snapshot("910021", "A", {
+      chunks: searchChunks([
+        ["", vector],
+        [" \t\n".repeat(40), vector],
+        ["a".repeat(39), vector],
+        ["\tshort\n".padEnd(45, "\t"), vector],
+        ["This substantial README chunk has no embedding.", null],
+        [first, vector],
+        [first, vector],
+        [second, farther],
+      ]),
+    }));
+    await commitRepositoryCollectionSnapshot(db, snapshot("910022", "B", {
+      chunks: searchChunks([["This README chunk belongs to another repository.", vector]]),
+    }));
+
+    const results = await semanticSearchRepoChunks(db, repository.id, vector, 10);
+
+    expect(results.map(({ content }) => content)).toEqual([first, second]);
+  });
+
+  it("语义搜索对只有短文档的仓库回退，但仍排除空块和 NULL 向量", async () => {
+    const vector = new Array<number>(VECTOR_DIMENSIONS).fill(1);
+    const { repository } = await commitRepositoryCollectionSnapshot(db, snapshot("910023", "A", {
+      chunks: searchChunks([
+        ["", vector],
+        [" \t\n".repeat(40), vector],
+        ["No vector", null],
+        ["Short README", vector],
+      ]),
+    }));
+
+    const results = await semanticSearchRepoChunks(db, repository.id, vector);
+
+    expect(results.map(({ content }) => content)).toEqual(["Short README"]);
   });
 
   it("新仓库 token 可无损回传，成功空集清除三类旧数据和 mean", async () => {
