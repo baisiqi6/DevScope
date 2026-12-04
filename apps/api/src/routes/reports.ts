@@ -18,7 +18,7 @@ import {
 } from "@devscope/db";
 import { competitiveAnalysisReportSchema } from "@devscope/shared";
 import { findCurrentUserId } from "../current-user";
-import { inviteBetaReadPreflight, readRequestSession, touchRequestSession, type InviteBetaConfig } from "../auth-routes";
+import { inviteBetaReadPreflight, readRequestPrincipal, touchRequestPrincipal, type InviteBetaConfig } from "../auth-routes";
 import { safeExecutionId } from "./workflow-status";
 
 export async function registerReportsRoutes(
@@ -33,12 +33,12 @@ export async function registerReportsRoutes(
       if (inviteBeta && !safeExecutionId.test(executionId)) {
         return reply.code(400).send({ error: "INVALID_REQUEST" });
       }
-      const active = inviteBeta ? await readRequestSession(req, inviteBeta) : null;
-      if (inviteBeta && !active) {
+      const active = inviteBeta ? await readRequestPrincipal(req, inviteBeta) : null;
+      if (inviteBeta && !active?.ok) {
         return reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
       }
       const db = inviteBeta?.db ?? createDb();
-      const userId = active?.principal.userId ?? await findCurrentUserId(db);
+      const userId = active?.ok ? active.principal.userId : await findCurrentUserId(db);
 
       if (userId === null) {
         return reply.status(404).send({
@@ -68,7 +68,7 @@ export async function registerReportsRoutes(
         });
       }
 
-      if (inviteBeta && active) await touchRequestSession(inviteBeta, active.sessionToken);
+      if (inviteBeta && active?.ok) await touchRequestPrincipal(inviteBeta, active);
       return reply.send(report);
     } catch (error) {
       if (inviteBeta) return reply.code(500).send({ error: "INTERNAL_SERVER_ERROR" });

@@ -1,4 +1,4 @@
-import { repositoryGroups, sessions, type Db } from "@devscope/db";
+import { repositoryGroups, sessions, users, type Db } from "@devscope/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApiApp, inviteBetaRouteRegistry } from "./app";
 import { appRouter } from "./router";
@@ -99,7 +99,9 @@ describe("invite beta route registry", () => {
   it("classifies every registered procedure and rejects every disabled route before DB access", async () => {
     // The runtime procedure registry is flat, while tRPC types it as a nested record.
     const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: string } }>;
+    expect(Object.keys(procedures)).toHaveLength(73);
     expect(Object.keys(inviteBetaRouteRegistry).sort()).toEqual(Object.keys(procedures).sort());
+    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(57);
 
     const app = buildApiApp(options);
     try {
@@ -157,6 +159,35 @@ describe("invite beta route registry", () => {
     }
   });
 
+  it("dispatches the three-segment admin query with an admin session on both aliases", async () => {
+    const user = { id: 42, role: "admin", name: "Synthetic admin", accountStatus: "active" };
+    const offset = vi.fn().mockResolvedValue([user]);
+    const select = vi.fn(() => ({
+      from(table: unknown) {
+        if (table === sessions) {
+          const session = { id: 12, csrfTokenHash: "synthetic-test-hash" };
+          return { innerJoin: () => ({ where: async () => [{ user, session }] }) };
+        }
+        if (table === users) {
+          return { leftJoin: () => ({ orderBy: () => ({ limit: () => ({ offset }) }) }) };
+        }
+        throw new Error("Unexpected table");
+      },
+    }));
+    const app = buildApiApp({ ...options, db: { select } as unknown as Db });
+    const cookie = "devscope_session=" + "a".repeat(43);
+    try {
+      for (const alias of ["/trpc", "/api/trpc"]) {
+        const response = await app.inject({ url: alias + "/admin.users.list", headers: { cookie } });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ result: { data: [user] } });
+      }
+      expect(offset.mock.calls).toEqual([[0], [0]]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("preflights session discovery and direct reads before accessing the DB", async () => {
     const app = buildApiApp(options);
     const cookie = "devscope_session=" + "a".repeat(32);
@@ -183,8 +214,39 @@ describe("invite beta route registry", () => {
       }
       for (const prefix of ["/trpc", "/api/trpc"]) {
         expect((await app.inject(prefix + "/groups.__proto__")).statusCode).toBe(403);
-        expect((await app.inject(prefix + "/groups.getAll.extra")).statusCode).toBe(400);
+        expect((await app.inject(prefix + "/groups.getAll.extra")).statusCode).toBe(403);
+        expect((await app.inject(prefix + "/admin.users.list.extra")).statusCode).toBe(400);
+        expect((await app.inject(prefix + "/admin.users.__proto__")).statusCode).toBe(403);
+        expect((await app.inject(prefix + "/admin.users.list")).statusCode).toBe(401);
         expect((await app.inject(prefix + "/groups.getAll")).statusCode).toBe(401);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects mixed credentials before any DB access, even with a malformed cookie or authorization header", async () => {
+    const app = buildApiApp(options);
+    const session = "devscope_session=" + "a".repeat(43);
+    const authorization = "Bearer dsk_" + "b".repeat(43);
+    try {
+      for (const url of ["/api/auth/me", "/api/workflow/status/exec-1", "/api/reports/exec-1",
+        "/trpc/getRepositories", "/api/trpc/getRepositories", "/api/auth/logout"]) {
+        const method = url === "/api/auth/logout" ? "POST" : "GET";
+        for (const headers of [
+          { cookie: session, authorization },
+          { cookie: "other=value; devscope_session=!", authorization },
+          { cookie: session, authorization: "Bearer synthetic" },
+          { authorization: "Bearer synthetic" },
+        ]) {
+          expect((await app.inject({ url, method, headers })).statusCode, url).toBe(401);
+        }
+      }
+      for (const prefix of ["/trpc", "/api/trpc"]) {
+        const response = await app.inject({
+          method: "POST", url: prefix + "/updateRepoNote", headers: { cookie: session, authorization },
+        });
+        expect(response.statusCode).toBe(401);
       }
     } finally {
       await app.close();

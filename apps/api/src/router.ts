@@ -53,6 +53,8 @@ import { discoveryRouter } from "./router/discovery";
 import { externalResourcesRouter, externalResourceGroupsRouter } from "./router/external-resources";
 import { getOrCreateCurrentUserId } from "./current-user";
 import { v4 as uuidv4 } from "uuid";
+import { adminRouter, inviteRouter } from "./router/admin";
+import { personalAccessTokenRouter } from "./router/pat";
 
 const activeRepositoryCollections = new Set<string>();
 
@@ -155,6 +157,10 @@ function getAI() {
  * @description 包含所有 tRPC 路由
  */
 export const appRouter = router({
+  invite: inviteRouter,
+  admin: adminRouter,
+  personalAccessToken: personalAccessTokenRouter,
+
   // 仓库分组相关路由
   groups: groupsRouter,
   groupMembers: groupMembersRouter,
