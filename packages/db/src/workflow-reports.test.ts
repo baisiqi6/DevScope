@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CompetitiveAnalysisReport } from "@devscope/shared";
+import { workflowExecutions } from "./schema";
 import {
   completeWorkflowWithReport,
   getWorkflowReportByExecutionId,
@@ -130,6 +131,7 @@ describe("workflow-reports", () => {
     await expect(
       getWorkflowReportByExecutionId(db as any, "execution-1", 7)
     ).resolves.toEqual(report);
+    expect(db.innerJoin).toHaveBeenCalledWith(workflowExecutions, expect.anything());
   });
 
   it("应该返回仓库报告摘要并识别执行归属", async () => {
@@ -155,13 +157,14 @@ function createSelectDb(rows: unknown[]) {
     limit: vi.fn().mockResolvedValue(rows),
     orderBy: vi.fn().mockResolvedValue(rows),
   };
+  const where = vi.fn(() => terminal);
+  const innerJoin = vi.fn(() => ({ where }));
 
   return {
     select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() => terminal),
-      })),
+      from: vi.fn(() => ({ innerJoin, where })),
     })),
+    innerJoin,
   };
 }
 
