@@ -129,7 +129,8 @@ describeIntegration("phase C cleanup operation", () => {
   it("gate：active job 未排空时拒绝", async () => {
     await seedCleanable();
     await db.insert(schema.jobs).values({
-      userId, type: "graph.rebuild", idempotencyKey: "k", payload: {}, status: "running",
+      ownerUserId: userId, principalKind: "user", principalKey: `user:${userId}`, source: "manual",
+      type: "graph.rebuild", idempotencyKey: "k", payload: {}, status: "running",
       leaseOwner: "w", leaseExpiresAt: new Date(Date.now() + 60_000),
     });
     const v = await validateTechnologyStackCleanup(db, { ...CLEANUP_REVISION_INPUT, userId });

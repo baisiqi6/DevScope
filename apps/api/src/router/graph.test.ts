@@ -78,6 +78,20 @@ describe("graph router 持久重建任务", () => {
     });
   });
 
+  it("内测图谱在申请配额或入队前拒绝缺失的 GitHub 凭据", async () => {
+    const consume = vi.fn().mockReturnValue(false);
+    const auditExceeded = vi.fn();
+    const betaCaller = graphRouter.createCaller({
+      db: {}, authMode: "invite-beta", principal: { kind: "user", authMethod: "session", userId: 7 },
+      rateLimiter: { consume, auditExceeded },
+    } as never);
+
+    await expect(betaCaller.startRebuildGraph()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(consume).not.toHaveBeenCalled();
+    expect(auditExceeded).not.toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["queued", "running"],
     ["retry_wait", "running"],
@@ -164,7 +178,10 @@ function createJob(overrides: Record<string, unknown> = {}) {
   const now = new Date("2026-07-29T00:00:00.000Z");
   return {
     id: 1,
-    userId: 7,
+    ownerUserId: 7,
+    principalKind: "user",
+    principalKey: "user:7",
+    source: "manual",
     type: "graph.rebuild",
     idempotencyKey: "graph:rebuild",
     payload: { requestedAt: now.toISOString() },

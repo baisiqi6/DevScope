@@ -66,6 +66,9 @@ describeIntegration("migration matrix on PostgreSQL", () => {
     const names = tables.rows.map((r) => r.tablename);
     for (const expected of [
       "jobs",
+      "github_credentials",
+      "github_discovery_snapshots",
+      "github_discovery_entries",
       "repositories",
       "package_repo_mappings",
       "github_repo_name_canonicalizations",
@@ -227,6 +230,91 @@ describeIntegration("migration matrix on PostgreSQL", () => {
         returning actor_user_id, metadata
       `, [user.id, String(pat.id)]);
       expect(audit).toEqual({ actor_user_id: user.id, metadata: {} });
+      await applyMigrationRange(matrixUrl, 19, listMigrationFiles().at(-1)!.index);
+      expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("0018 升级到 0019：保留旧任务并约束主体、凭据和共享快照", async () => {
+    const matrixUrl = await createMatrixDatabase();
+    await applyMigrationRange(matrixUrl, 0, 18);
+    const client = new pg.Client({ connectionString: matrixUrl });
+    await client.connect();
+    try {
+      const { rows: [user] } = await client.query("insert into users (name) values ('legacy job owner') returning id");
+      const { rows: [credentialOwner] } = await client.query("insert into users (name) values ('credential owner') returning id");
+      const { rows: [legacyJob] } = await client.query(`
+        insert into jobs (user_id, type, idempotency_key, payload, result, status, attempt)
+        values ($1, 'example', 'old-key', '{"legacy":true}', '{"saved":true}', 'succeeded', 1)
+        returning id, payload, result, status, attempt
+      `, [user.id]);
+
+      expect(await applyMigrationRange(matrixUrl, 19, 19)).toEqual([expect.stringMatching(/^0019_/)]);
+      const { rows: [migrated] } = await client.query(`
+        select id, payload, result, status, attempt, owner_user_id, principal_kind, principal_key, source
+        from jobs where id = $1
+      `, [legacyJob.id]);
+      expect(migrated).toEqual({
+        ...legacyJob, owner_user_id: user.id, principal_kind: "user", principal_key: `user:${user.id}`, source: "manual",
+      });
+
+      const insertJob = (owner: number | null, kind: string, key: string, type = "example") => client.query(`
+        insert into jobs (owner_user_id, principal_kind, principal_key, type, idempotency_key, payload, source, status)
+        values ($1, $2, $3, $4, 'old-key', '{}', 'scheduled', 'blocked_auth')
+        returning owner_user_id, principal_kind, principal_key, source, status
+      `, [owner, kind, key, type]);
+      const { rows: [systemJob] } = await insertJob(null, "system", "system:scheduler");
+      expect(systemJob).toEqual({
+        owner_user_id: null, principal_kind: "system", principal_key: "system:scheduler",
+        source: "scheduled", status: "blocked_auth",
+      });
+      for (const [owner, kind, key] of [
+        [null, "user", `user:${user.id}`],
+        [user.id, "system", "system:scheduler"],
+        [user.id, "user", `user:${user.id + 1}`],
+        [null, "system", "user:1"],
+        [null, "system", "system:"],
+      ] as const) {
+        await expect(insertJob(owner, kind, key))
+          .rejects.toMatchObject({ code: "23514", constraint: "jobs_principal_owner_consistency" });
+      }
+      await expect(insertJob(user.id, "user", `user:${user.id}`))
+        .rejects.toMatchObject({ code: "23505", constraint: "jobs_principal_type_idempotency_key_unique" });
+      await expect(insertJob(user.id, "user", `user:${user.id}`, "other-type")).resolves.toMatchObject({ rowCount: 1 });
+
+      const insertCredential = (token: string) => client.query(`
+        insert into github_credentials (user_id, provider_subject, encrypted_access_token)
+        values ($1, 'fixture', $2)
+      `, [credentialOwner.id, token]);
+      await expect(insertCredential("  "))
+        .rejects.toMatchObject({ code: "23514", constraint: "github_credentials_token_nonempty" });
+      await insertCredential("fixture-ciphertext");
+      await expect(insertCredential("other-ciphertext"))
+        .rejects.toMatchObject({ code: "23505", constraint: "github_credentials_user_id_unique" });
+      await client.query("delete from users where id = $1", [credentialOwner.id]);
+      expect((await client.query("select id from github_credentials where user_id = $1", [credentialOwner.id])).rows).toEqual([]);
+
+      const insertSnapshot = () => client.query(`
+        insert into github_discovery_snapshots (source, snapshot_date, query_fingerprint, query, fetched_at, entry_count)
+        values ('github_search', '2026-12-04', 'fixture-fingerprint', 'stars:>=10', $1, 1) returning id
+      `, [T0]);
+      const { rows: [snapshot] } = await insertSnapshot();
+      await expect(insertSnapshot())
+        .rejects.toMatchObject({ code: "23505", constraint: "github_discovery_snapshots_source_date_fingerprint_unique" });
+
+      const insertEntry = (rank: number, name: string) => client.query(`
+        insert into github_discovery_entries (snapshot_id, rank, full_name, name, owner, url)
+        values ($1, $2, 'owner/' || $3, $3, 'owner', 'https://github.com/owner/' || $3)
+      `, [snapshot.id, rank, name]);
+      await insertEntry(1, "repo");
+      await expect(insertEntry(1, "other"))
+        .rejects.toMatchObject({ code: "23505", constraint: "github_discovery_entries_snapshot_rank_unique" });
+      await expect(insertEntry(2, "repo"))
+        .rejects.toMatchObject({ code: "23505", constraint: "github_discovery_entries_snapshot_repo_unique" });
+      await client.query("delete from github_discovery_snapshots where id = $1", [snapshot.id]);
+      expect((await client.query("select id from github_discovery_entries where snapshot_id = $1", [snapshot.id])).rows).toEqual([]);
       expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
     } finally {
       await client.end();

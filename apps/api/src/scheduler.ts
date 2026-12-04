@@ -12,15 +12,15 @@ import {
   createDb,
   createPipeline,
   enqueueRestartableJob,
-  GITHUB_DISCOVERY_JOB,
+  GITHUB_DISCOVERY_SCHEDULED_JOB,
   GITHUB_DISCOVERY_JOB_KEY,
-  GITHUB_TRENDING_SYNC_JOB,
+  GITHUB_TRENDING_SCHEDULED_JOB,
+  SYSTEM_SCHEDULER_PRINCIPAL_KEY,
   GITHUB_TRENDING_SYNC_JOB_KEY,
   repositories,
   isRealGitHubRepository,
 } from "@devscope/db";
 import { lt, eq, or, isNull, and } from "drizzle-orm";
-import { getOrCreateCurrentUserId } from "./current-user";
 
 // ============================================================================
 // 调度器
@@ -42,6 +42,13 @@ function getDb() {
  */
 export async function refreshStaleRepositories() {
   console.log("[Scheduler] 🔄 开始刷新过期仓库...");
+
+  const inviteBeta = process.env.API_AUTH_MODE === "invite-beta";
+  const systemToken = process.env.SYSTEM_GITHUB_TOKEN;
+  if (inviteBeta && !systemToken?.trim()) {
+    console.warn("[Scheduler] 缺少 SYSTEM_GITHUB_TOKEN，跳过过期仓库刷新");
+    return;
+  }
 
   try {
     const database = getDb();
@@ -69,7 +76,8 @@ export async function refreshStaleRepositories() {
     console.log(`[Scheduler] 发现 ${staleRepos.length} 个过期仓库，开始刷新...`);
 
     const pipeline = createPipeline(database, {
-      githubToken: process.env.GITHUB_TOKEN,
+      githubToken: inviteBeta ? systemToken : systemToken || process.env.GITHUB_TOKEN,
+      ...(inviteBeta && { allowEnvFallback: false, publicOnly: true }),
       skipEmbeddings: true, // 先快速采集，向量化单独处理
     });
 
@@ -111,11 +119,12 @@ export async function enqueueGithubDiscovery() {
 
   try {
     const database = getDb();
-    const userId = await getOrCreateCurrentUserId(database);
     const payload = createGithubDiscoveryJobPayload(new Date());
     const { job, enqueued } = await enqueueRestartableJob(database, {
-      userId,
-      type: GITHUB_DISCOVERY_JOB,
+      principalKind: "system",
+      principalKey: SYSTEM_SCHEDULER_PRINCIPAL_KEY,
+      source: "scheduled",
+      type: GITHUB_DISCOVERY_SCHEDULED_JOB,
       idempotencyKey: GITHUB_DISCOVERY_JOB_KEY,
       payload,
       maxAttempts: 3,
@@ -135,11 +144,12 @@ export async function enqueueGithubTrendingSync() {
 
   try {
     const database = getDb();
-    const userId = await getOrCreateCurrentUserId(database);
     const requestedAt = new Date();
     const { job, enqueued } = await enqueueRestartableJob(database, {
-      userId,
-      type: GITHUB_TRENDING_SYNC_JOB,
+      principalKind: "system",
+      principalKey: SYSTEM_SCHEDULER_PRINCIPAL_KEY,
+      source: "scheduled",
+      type: GITHUB_TRENDING_SCHEDULED_JOB,
       idempotencyKey: GITHUB_TRENDING_SYNC_JOB_KEY,
       payload: {
         requestedAt: requestedAt.toISOString(),
@@ -191,9 +201,7 @@ export async function processPendingEmbeddings() {
 
     console.log(`[Scheduler] 发现 ${pendingRepos.length} 个待向量化仓库...`);
 
-    const pipeline = createPipeline(database, {
-      githubToken: process.env.GITHUB_TOKEN,
-    });
+    const pipeline = createPipeline(database);
 
     let success = 0;
     let failed = 0;

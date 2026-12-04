@@ -160,6 +160,98 @@ describe("DevScopeAgent", () => {
   });
 });
 
+describe.each(["repo_fetch", "repo_analyze"])("%s GitHub access", (tool) => {
+  const repo = "Owner/Repo";
+  const input = { repo, includeIssues: true, includeCommits: true };
+  const fetchGitHub = vi.fn();
+
+  beforeEach(() => {
+    mockCreate.mockReset();
+    vi.stubEnv("GITHUB_TOKEN", "synthetic-server-token");
+    vi.stubGlobal("fetch", fetchGitHub.mockReset());
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  function githubConfig(isPrivate?: boolean) {
+    fetchGitHub.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url.endsWith("/Owner/Repo")
+        ? { id: 1, full_name: repo, owner: { login: "Owner" }, private: isPrivate }
+        : [],
+    }));
+    return {
+      apiKey: "synthetic-ai-key",
+      githubToken: "synthetic-user-token",
+      allowEnvGitHubFallback: false,
+      allowedRepos: ["owner/repo"],
+      publicOnly: true,
+    };
+  }
+
+  it.each([undefined, "  "])("拒绝缺失或空白凭据 (%s)，不回退到环境 token", async (githubToken) => {
+    const config = { ...githubConfig(false), githubToken };
+    const agent = createAgent(config);
+
+    await expect(agent["executeTool"](tool, input)).rejects.toThrow("GitHub credential required");
+    expect(fetchGitHub).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("在任何 GitHub 或分析请求前拒绝白名单之外的仓库", async () => {
+    const agent = createAgent(githubConfig(false));
+
+    await expect(agent["executeTool"](tool, { ...input, repo: "owner/unwatched" }))
+      .rejects.toThrow("Repository is not allowed");
+    expect(fetchGitHub).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, undefined])("私有或未知可见性 (%s) 只读取仓库元数据", async (isPrivate) => {
+    const agent = createAgent(githubConfig(isPrivate));
+
+    await expect(agent["executeTool"](tool, input)).rejects.toThrow("Only public repositories are supported");
+    expect(fetchGitHub).toHaveBeenCalledExactlyOnceWith(
+      "https://api.github.com/repos/Owner/Repo",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer synthetic-user-token" }) }),
+    );
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("公开且在白名单内的仓库使用用户 token 获取仓库、issues 和 commits", async () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-ai-key");
+    const analysis = {
+      healthScore: 80,
+      activityLevel: "high",
+      keyMetrics: { starsGrowthRate: 1, issueResolutionRate: 80, contributorDiversityScore: 70 },
+      riskFactors: [],
+      opportunities: [],
+      recommendation: "invest",
+      summary: "项目状态良好。",
+    };
+    mockCreate.mockResolvedValue({ choices: [{ message: { content: JSON.stringify(analysis) } }] });
+    const agent = createAgent(githubConfig(false));
+    const result = agent["executeTool"](tool, input);
+
+    if (tool === "repo_analyze") {
+      await expect(result).resolves.toEqual({ ...analysis, repo });
+    } else {
+      await expect(result).resolves.toMatchObject({ repository: { fullName: repo, isPrivate: false } });
+    }
+    expect(fetchGitHub.mock.calls.map(([url]) => url)).toEqual([
+      "https://api.github.com/repos/Owner/Repo",
+      "https://api.github.com/repos/Owner/Repo/issues?state=open&per_page=10",
+      "https://api.github.com/repos/Owner/Repo/commits?per_page=10",
+    ]);
+    for (const [, request] of fetchGitHub.mock.calls) {
+      expect(request.headers.Authorization).toBe("Bearer synthetic-user-token");
+    }
+  });
+});
+
 describe("Agent 输入与输出契约", () => {
   it("校验工具输入", () => {
     expect(RepoFetchToolInputSchema.safeParse({ repo: "vercel/next.js" }).success).toBe(true);

@@ -134,6 +134,13 @@
       "when": 1796403627272,
       "tag": "0018_sturdy_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796407600923,
+      "tag": "0019_watery_betty_brant",
+      "breakpoints": true
     }
   ]
 }

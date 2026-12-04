@@ -316,7 +316,10 @@ describeIntegration("deps cache recovery on PostgreSQL", () => {
 
   it("jobs.progress 只允许 lease owner 写入，丢失租约抛错拒绝提交", async () => {
     const [job] = await db.insert(schema.jobs).values({
-      userId,
+      ownerUserId: userId,
+      principalKind: "user",
+      principalKey: `user:${userId}`,
+      source: "manual",
       type: GRAPH_REBUILD_JOB,
       idempotencyKey: "graph:rebuild",
       payload: { requestedAt: NOW.toISOString() },
@@ -383,7 +386,10 @@ describeIntegration("deps cache recovery on PostgreSQL", () => {
       sourceRepo: null, resolutionStatus: "not_found", retryAfter: FUTURE,
     });
     const [job] = await db.insert(schema.jobs).values({
-      userId,
+      ownerUserId: userId,
+      principalKind: "user",
+      principalKey: `user:${userId}`,
+      source: "manual",
       type: GRAPH_REBUILD_JOB,
       idempotencyKey: "graph:rebuild-lease",
       payload: { requestedAt: NOW.toISOString() },

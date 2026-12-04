@@ -18,6 +18,8 @@ export interface RepositoryInfo {
   githubRepositoryId: string;
   /** 完整仓库名 (owner/repo) */
   fullName: string;
+  /** 可见性未知时无法确认仓库是公开的 */
+  isPrivate?: boolean;
   /** 仓库名 */
   name: string;
   /** 所有者 */
@@ -99,8 +101,10 @@ export class GitHubClient {
   private token: string | undefined;
   private baseUrl = "https://api.github.com";
 
-  constructor(token?: string) {
-    this.token = token || process.env.GITHUB_TOKEN;
+  constructor(token?: string, options?: { allowEnvFallback?: boolean }) {
+    this.token = options?.allowEnvFallback === false
+      ? token?.trim() || undefined
+      : token || process.env.GITHUB_TOKEN;
   }
 
   /**
@@ -161,6 +165,7 @@ export class GitHubClient {
     return {
       githubRepositoryId: normalizeGitHubRepositoryId(data.id),
       fullName: data.full_name,
+      isPrivate: typeof data.private === "boolean" ? data.private : undefined,
       name: data.name,
       owner: data.owner.login,
       description: data.description,

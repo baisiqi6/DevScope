@@ -17,6 +17,7 @@ import {
   repositories,
   saveGitHubTrendingSnapshot,
   sessions,
+  userJobPrincipalKey,
   userWatchedRepositories,
   workflowExecutions,
   workflowReports,
@@ -563,9 +564,9 @@ describe.skipIf(!connectionString)("invite beta slice 2 over real Fastify and Po
       expect(data(await query(alias, actor, "externalResources.readContent", own)))
         .toMatchObject({ text: contentText, finalUrl: url });
       expect((await mutation(alias, actor, "externalResources.enableContent", own)).statusCode).toBe(409);
-      const before = queries.length;
-      expect((await mutation(alias, actor, "externalResources.requestContent", own)).statusCode).toBe(403);
-      expect(queries.slice(before)).toEqual([]);
+      expect(data(await mutation(alias, actor, "externalResources.requestContent", own)))
+        .toMatchObject({ ...own, status: "pending" });
+      notFound(await mutation(alias, actor, "externalResources.requestContent", foreign));
 
       expect(data(await mutation(alias, actor, "externalResourceGroups.add", { ...ownGroup, ...own })))
         .toMatchObject({ ...ownGroup, ...own });
@@ -662,13 +663,17 @@ describe.skipIf(!connectionString)("invite beta slice 2 over real Fastify and Po
       workflowType: "quick_assessment", status: "completed" as const, startedAt: now(), completedAt: now(), result: {},
     })));
     await db.insert(jobs).values([
-      { userId: b.user.id, payload: { executionId: sseId }, type: "fixture", idempotencyKey: sseId },
+      {
+        ownerUserId: b.user.id, principalKind: "user", principalKey: userJobPrincipalKey(b.user.id), source: "manual",
+        payload: { executionId: sseId }, type: "fixture", idempotencyKey: sseId,
+      },
       ...[
         { userId: a.user.id, executionId: sameOwnerJobId },
         { userId: a.user.id, executionId: conflictingJobId },
         { userId: b.user.id, executionId: conflictingJobId },
       ].map(({ userId, executionId }) => ({
-        userId, payload: { executionId, repoFullName }, type: HEALTH_ANALYSIS_JOB, idempotencyKey: executionId,
+        ownerUserId: userId, principalKind: "user" as const, principalKey: userJobPrincipalKey(userId), source: "manual" as const,
+        payload: { executionId, repoFullName }, type: HEALTH_ANALYSIS_JOB, idempotencyKey: executionId,
       })),
     ]);
     const reportIds = [sseId, sameOwnerJobId, conflictingJobId, bExecutionId, mismatchedOwnerId, brokenId];
@@ -784,10 +789,8 @@ describe.skipIf(!connectionString)("invite beta slice 2 over real Fastify and Po
     const before = queries.length;
     for (const path of [
       "groups.getAll,greet",
-      "getRepositories,externalResources.requestContent",
-      "health,discovery.startRepositoryIdentityBackfill",
-      "groupMembers.add,graph.startRebuildGraph",
-      "getAnalysisStatus,discovery.getRadarSyncStatus",
+      "health,greet",
+      "groupMembers.add,greet",
     ]) {
       expect((await query(alias, a, path + "?batch=1")).statusCode).toBe(403);
       expect((await mutation(alias, a, path + "?batch=1", [{ json: {} }, { json: {} }])).statusCode).toBe(403);

@@ -1,7 +1,8 @@
-import { repositoryGroups, sessions, users, type Db } from "@devscope/db";
+import { encryptGitHubAccessToken, githubCredentials, hashSecretToken, repositoryGroups, sessions, users, userWatchedRepositories, type Db } from "@devscope/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApiApp, inviteBetaRouteRegistry } from "./app";
 import { appRouter } from "./router";
+import type { ExternalServicesOverrides } from "./context";
 
 vi.mock("./env", () => { throw new Error("App assembly must not load the process environment"); });
 
@@ -32,6 +33,7 @@ describe("API app assembly", () => {
   it("fails closed for missing pepper or a non-origin CORS value", () => {
     expect(() => buildApiApp({ ...options, sessionPepper: "" })).toThrow();
     expect(() => buildApiApp({ ...options, origin: "*" })).toThrow();
+    expect(() => buildApiApp({ ...options, credentialEncryptionKey: "" })).toThrow();
   });
 
   it("preserves both single-user aliases, the discovery routes and legacy CORS", async () => {
@@ -49,6 +51,85 @@ describe("API app assembly", () => {
       expect((await app.inject("/docs")).statusCode).toBe(200);
       expect((await app.inject("/api/endpoints")).statusCode).toBe(200);
       expect((await app.inject("/api/auth/oauth/callback")).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("streams authorized workflows and releases the slot when the executor fails", async () => {
+    const user = { id: 42, role: "member", name: "Synthetic" };
+    const csrfToken = "synthetic-csrf-token";
+    const session = { id: 12, csrfTokenHash: hashSecretToken(csrfToken, options.sessionPepper) };
+    const credentialEncryptionKey = "a".repeat(64);
+    const encryptedAccessToken = encryptGitHubAccessToken("gho_unit_test_token", credentialEncryptionKey);
+    const select = vi.fn(() => ({
+      from(table: unknown) {
+        if (table === sessions) return { innerJoin: () => ({ where: async () => [{ user, session }] }) };
+        if (table === userWatchedRepositories) {
+          return { innerJoin: () => ({ where: () => ({ limit: async () => [{ repoId: 1 }] }) }) };
+        }
+        if (table === githubCredentials) {
+          return {
+            innerJoin: () => ({
+              where: () => ({
+                limit: async () => [{
+                  encryptedAccessToken,
+                  providerSubject: "42",
+                  grantedScopes: "",
+                  expiresAt: null,
+                }],
+              }),
+            }),
+          };
+        }
+        throw new Error("Unexpected table");
+      },
+    }));
+    const update = vi.fn(() => ({
+      set: () => ({ from: () => ({ where: () => ({ returning: async () => [{ user, session }] }) }) }),
+    }));
+    const workflow = vi.fn<NonNullable<ExternalServicesOverrides["runAgentWorkflow"]>>()
+      .mockImplementationOnce(async (_db, _userId, _input, callbacks) => {
+        const timestamp = new Date().toISOString();
+        callbacks?.onEvent?.({ type: "init", data: { executionId: "fixture", timestamp } });
+        callbacks?.onEvent?.({
+          type: "complete",
+          data: { executionId: "fixture", status: "failed", error: "synthetic executor failure", timestamp },
+        });
+        throw new Error("synthetic executor failure");
+      })
+      .mockImplementation(async (_db, _userId, _input, callbacks) => {
+        callbacks?.onEvent?.({ type: "init", data: { executionId: "fixture", timestamp: new Date().toISOString() } });
+        throw new Error("synthetic executor failure");
+      });
+    const app = buildApiApp({
+      ...options,
+      db: { select, update } as unknown as Db,
+      credentialEncryptionKey,
+      rateLimits: { maxConcurrentSsePerUser: 1 },
+      externalServices: { runAgentWorkflow: workflow },
+    });
+
+    try {
+      for (let run = 0; run < 2; run++) {
+        const response = await app.inject({
+          method: "POST",
+          url: "/api/agent/workflow/stream",
+          headers: { origin, "x-csrf-token": csrfToken, cookie: "devscope_session=" + "a".repeat(43) },
+          payload: { repos: ["owner/repo"], analysisType: "single_repo" },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(response.headers["content-type"]).toBe("text/event-stream");
+        expect(response.headers["access-control-allow-origin"]).toBe(origin);
+        const events = response.body.trim().split("\n\n").map((event) => JSON.parse(event.slice("data: ".length)));
+        expect(events).toMatchObject([
+          { type: "init", data: { executionId: "fixture" } },
+          { type: "complete", data: { executionId: run === 0 ? "fixture" : "", status: "failed", error: "Workflow failed" } },
+        ]);
+        expect(response.body).not.toContain("synthetic executor failure");
+      }
+      expect(workflow).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenCalledTimes(2);
     } finally {
       await app.close();
     }
@@ -78,6 +159,11 @@ describe("API app assembly", () => {
           headers: { "x-user-id": "123", authorization: "Bearer synthetic" },
         })).statusCode).toBe(401);
       }
+      const stream = "/api/agent/workflow/stream";
+      const methodRejected = await app.inject(stream);
+      expect(methodRejected.statusCode).toBe(405);
+      expect(methodRejected.headers.allow).toBe("POST");
+      expect((await app.inject({ method: "POST", url: stream, payload: {} })).statusCode).toBe(401);
       const start = "/api/auth/oauth/start";
       expect((await app.inject(start)).statusCode).toBe(405);
       expect((await app.inject({ method: "POST", url: start })).statusCode).toBe(403);
@@ -99,9 +185,11 @@ describe("invite beta route registry", () => {
   it("classifies every registered procedure and rejects every disabled route before DB access", async () => {
     // The runtime procedure registry is flat, while tRPC types it as a nested record.
     const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: string } }>;
-    expect(Object.keys(procedures)).toHaveLength(73);
+    expect(Object.keys(procedures)).toHaveLength(75);
     expect(Object.keys(inviteBetaRouteRegistry).sort()).toEqual(Object.keys(procedures).sort());
-    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(57);
+    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(74);
+
+    expect(Object.entries(inviteBetaRouteRegistry).filter(([, entry]) => entry.status === "disabled").map(([path]) => path)).toEqual(["greet"]);
 
     const app = buildApiApp(options);
     try {

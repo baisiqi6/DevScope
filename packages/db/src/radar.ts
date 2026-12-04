@@ -2,13 +2,19 @@
  * 技术雷达候选池操作。
  */
 
+import { createHash } from "node:crypto";
 import { isRealGitHubRepository } from "./repository-identity";
-import { and, desc, eq, isNotNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, ne, or, sql } from "drizzle-orm";
 import { normalizeGitHubRepositoryId } from "@devscope/shared";
 import {
+  githubDiscoveryEntries,
+  githubDiscoverySnapshots,
   radarCandidates,
   repositories,
   userWatchedRepositories,
+  type GitHubDiscoveryEntry,
+  type GitHubDiscoverySnapshot,
+  type NewGitHubDiscoveryEntry,
   type RadarCandidate,
 } from "./schema";
 import type { Db } from "./index";
@@ -202,4 +208,97 @@ function normalizeFullName(fullName: string): string {
   }
 
   return normalized;
+}
+
+export interface SaveSharedGitHubDiscoverySnapshotInput {
+  source: string;
+  snapshotDate: string;
+  queryFingerprint?: string;
+  query: string;
+  fetchedAt: Date;
+  entries: Array<Omit<NewGitHubDiscoveryEntry, "id" | "snapshotId" | "createdAt">>;
+}
+
+export interface SharedGitHubDiscoverySnapshotWithEntries {
+  snapshot: GitHubDiscoverySnapshot;
+  entries: GitHubDiscoveryEntry[];
+}
+
+export function computeDiscoveryQueryFingerprint(query: string): string {
+  return createHash("sha256").update(query).digest("hex");
+}
+
+/** 同源、同日期、同查询的快照在同一事务中整体替换。 */
+export async function saveSharedGitHubDiscoverySnapshot(
+  db: Db,
+  input: SaveSharedGitHubDiscoverySnapshotInput,
+): Promise<SharedGitHubDiscoverySnapshotWithEntries> {
+  if (input.entries.length === 0) throw new Error("不能保存空的 GitHub 发现快照");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.snapshotDate)) throw new Error("无效 GitHub 发现快照日期");
+
+  const uniqueNames = new Set<string>();
+  const rankedEntries = input.entries.flatMap((entry, index) => {
+    if (entry.rank !== index + 1) throw new Error("GitHub 发现排名必须从 1 连续递增");
+    const key = entry.fullName.toLowerCase();
+    if (uniqueNames.has(key)) return [];
+    uniqueNames.add(key);
+    return [{ ...entry, rank: uniqueNames.size }];
+  });
+
+  return db.transaction(async (tx) => {
+    const values = { query: input.query, fetchedAt: input.fetchedAt, entryCount: rankedEntries.length };
+    const [snapshot] = await tx.insert(githubDiscoverySnapshots)
+      .values({
+        source: input.source,
+        snapshotDate: input.snapshotDate,
+        queryFingerprint: input.queryFingerprint ?? computeDiscoveryQueryFingerprint(input.query),
+        ...values,
+      })
+      .onConflictDoUpdate({
+        target: [
+          githubDiscoverySnapshots.source,
+          githubDiscoverySnapshots.snapshotDate,
+          githubDiscoverySnapshots.queryFingerprint,
+        ],
+        set: { ...values, updatedAt: new Date() },
+      })
+      .returning();
+    if (!snapshot) throw new Error("GitHub 发现快照写入失败");
+
+    await tx.delete(githubDiscoveryEntries).where(eq(githubDiscoveryEntries.snapshotId, snapshot.id));
+    const entries = await tx.insert(githubDiscoveryEntries)
+      .values(rankedEntries.map((entry) => ({ ...entry, snapshotId: snapshot.id })))
+      .returning();
+    entries.sort((a, b) => a.rank - b.rank);
+    return { snapshot, entries };
+  });
+}
+
+export async function getLatestSharedGitHubDiscoverySnapshot(
+  db: Pick<Db, "select">,
+  source = "github_search",
+): Promise<SharedGitHubDiscoverySnapshotWithEntries | null> {
+  const latestId = db.select({ id: githubDiscoverySnapshots.id }).from(githubDiscoverySnapshots)
+    .where(eq(githubDiscoverySnapshots.source, source))
+    .orderBy(desc(githubDiscoverySnapshots.fetchedAt), desc(githubDiscoverySnapshots.id))
+    .limit(1);
+  const rows = await db.select({ snapshot: githubDiscoverySnapshots, entry: githubDiscoveryEntries })
+    .from(githubDiscoverySnapshots)
+    .leftJoin(githubDiscoveryEntries, eq(githubDiscoveryEntries.snapshotId, githubDiscoverySnapshots.id))
+    .where(eq(githubDiscoverySnapshots.id, latestId))
+    .orderBy(asc(githubDiscoveryEntries.rank));
+
+  if (rows.length === 0) return null;
+  return { snapshot: rows[0].snapshot, entries: rows.flatMap(({ entry }) => entry ? [entry] : []) };
+}
+
+export async function pruneExpiredSharedDiscoverySnapshots(
+  db: Pick<Db, "delete">,
+  { retentionDays = 90, now = new Date() }: { retentionDays?: number; now?: Date } = {},
+): Promise<number> {
+  const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+  const deleted = await db.delete(githubDiscoverySnapshots)
+    .where(lt(githubDiscoverySnapshots.fetchedAt, cutoff))
+    .returning({ id: githubDiscoverySnapshots.id });
+  return deleted.length;
 }

@@ -237,6 +237,28 @@ describe("GitHubCollector", () => {
   });
 
   describe("getReleases", () => {
+    it("过滤草稿并保留已发布的 prerelease", async () => {
+      const published = {
+        url: "https://api.github.com/repos/owner/repo/releases/1",
+        tag_name: "v1.0.0-rc.1",
+        created_at: "2026-08-17T00:00:00Z",
+        published_at: "2026-08-17T01:00:00Z",
+        draft: false,
+        prerelease: true,
+      };
+      mockRest.repos.listReleases.mockResolvedValue({
+        data: [
+          published,
+          { ...published, url: "https://api.github.com/repos/owner/repo/releases/2", draft: true },
+          { ...published, url: "https://api.github.com/repos/owner/repo/releases/3", published_at: null },
+        ],
+      });
+
+      expect((await collector.getReleases("owner", "repo")).map(({ id }) => id)).toEqual(["1", "3"]);
+      await expect(collector.getReleases("owner", "repo", 5, { publicOnly: true }))
+        .resolves.toMatchObject([{ id: "1", isPrerelease: true }]);
+    });
+
     it("保留超过 int4 上限的 GitHub Release ID", async () => {
       mockRest.repos.listReleases.mockResolvedValue({
         data: [{

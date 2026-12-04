@@ -30,7 +30,9 @@ export function sanitizeAuditMetadata(metadata: Record<string, unknown> = {}): R
   function sanitizeRecord(record: object, depth: number): Record<string, unknown> {
     const entries: [string, unknown][] = [];
     for (const [key, value] of Object.entries(record)) {
-      if ((key !== "tokenPrefix" && SENSITIVE_KEY.test(key)) || containsCredential(key)) continue;
+      const allowedSensitiveKey = key === "tokenPrefix"
+        || (key === "revokedGitHubCredentials" && typeof value === "number");
+      if ((!allowedSensitiveKey && SENSITIVE_KEY.test(key)) || containsCredential(key)) continue;
       const sanitized = sanitize(value, depth + 1);
       if (sanitized !== undefined) entries.push([key, sanitized]);
     }

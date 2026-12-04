@@ -2,7 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { router, authenticatedProcedure } from "../trpc";
-import { resolveRequestUserId } from "../context";
+import { enforceBetaQuota, resolveRequestUserId } from "../context";
 import {
   externalResourceGroups,
   externalResourceGroupMembers,
@@ -165,6 +165,7 @@ export const externalResourcesRouter = router({
       const userId = await resolveRequestUserId(ctx);
       const row = await requireOwnedResource(ctx.db, userId, input.resourceId);
       if (row.resource.ingestionMode !== "content") throw new TRPCError({ code: "CONFLICT", message: "该资源未启用正文采集" });
+      await enforceBetaQuota(ctx, "job_enqueue", "externalResources.requestContent");
       await enqueueExternalResourceContentJob(ctx.db, { userId, resourceId: input.resourceId });
       return { resourceId: input.resourceId, status: "pending" as const, error: null, fetchedAt: null };
     }),

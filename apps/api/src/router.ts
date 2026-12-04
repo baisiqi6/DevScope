@@ -10,7 +10,14 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { router, publicProcedure, authenticatedProcedure } from "./trpc";
-import { resolveOptionalRequestUserId, resolveRequestUserId } from "./context";
+import {
+  enforceBetaQuota,
+  requireWatchedRepositoryByFullName,
+  resolveOptionalRequestUserId,
+  resolveRequestUserId,
+  resolveUserGitHubTokenForRequest,
+  type Context,
+} from "./context";
 import { rethrowDomainError } from "./domain-error";
 import { createAI, BGEEmbeddingProvider } from "@devscope/ai";
 import {
@@ -21,6 +28,8 @@ import {
   repositories,
   repoChunks,
   createGitHubCollector,
+  PrivateRepositoryNotAllowedError,
+  type GitHubFollowingRepo,
   getReleasesByRepoId,
   hasConflictingWorkflowJob,
   listWorkflowReportsByRepository,
@@ -51,7 +60,6 @@ import { groupsRouter, groupMembersRouter, groupsQueryRouter } from "./router/gr
 import { graphRouter } from "./router/graph";
 import { discoveryRouter } from "./router/discovery";
 import { externalResourcesRouter, externalResourceGroupsRouter } from "./router/external-resources";
-import { getOrCreateCurrentUserId } from "./current-user";
 import { v4 as uuidv4 } from "uuid";
 import { adminRouter, inviteRouter } from "./router/admin";
 import { personalAccessTokenRouter } from "./router/pat";
@@ -114,26 +122,53 @@ async function requireWatchedRepository(
   }
 }
 
-async function requireWatchedRepositoryByFullName(
-  db: Db,
-  userId: number,
-  fullName: string,
-): Promise<void> {
-  const [association] = await db
-    .select({ repoId: userWatchedRepositories.repoId })
-    .from(userWatchedRepositories)
-    .innerJoin(repositories, eq(repositories.id, userWatchedRepositories.repoId))
-    .where(and(
-      eq(userWatchedRepositories.userId, userId),
-      eq(repositories.fullName, fullName),
-      eq(userWatchedRepositories.isArchived, false),
-      isRealGitHubRepository,
-    ))
-    .limit(1);
+const onlyPublicRepositoriesMessage = "Only public repositories are supported";
 
-  if (!association) {
-    throw new Error(`Repository ${fullName} not found`);
+function rethrowGitHubRepositoryError(error: unknown): never {
+  if (error instanceof PrivateRepositoryNotAllowedError) {
+    throw new TRPCError({ code: "FORBIDDEN", message: onlyPublicRepositoriesMessage });
   }
+  throw error;
+}
+
+async function fetchPublicFollowing(ctx: Context, token: string | undefined, limit: number) {
+  const createCollector = ctx.externalServices?.createGitHubCollector ?? createGitHubCollector;
+  const following = await createCollector(token, { allowEnvFallback: false })
+    .getFollowing(undefined, limit, { publicOnly: true });
+  return following.filter((repo) => repo.isPrivate === false);
+}
+
+async function syncWatchedFollowing(
+  db: Pick<Db, "select" | "insert">,
+  userId: number,
+  following: GitHubFollowingRepo[],
+  now = new Date(),
+): Promise<number> {
+  let synced = 0;
+  for (const repo of following) {
+    if (!repo.starredAt) continue;
+    const storedRepos = await db.select({
+      id: repositories.id,
+      githubRepositoryId: repositories.githubRepositoryId,
+      fullName: repositories.fullName,
+    }).from(repositories).where(or(
+      eq(repositories.githubRepositoryId, repo.githubRepositoryId),
+      eq(repositories.fullName, repo.fullName),
+    ));
+    const storedRepo = resolveFollowingRepositoryMatch(storedRepos, repo);
+    if (!storedRepo) continue;
+    await db.insert(userWatchedRepositories).values({
+      userId,
+      repoId: storedRepo.id,
+      repoFullName: repo.fullName,
+      starredAt: repo.starredAt,
+    }).onConflictDoUpdate({
+      target: [userWatchedRepositories.userId, userWatchedRepositories.repoId],
+      set: { starredAt: repo.starredAt, repoFullName: repo.fullName, isArchived: false, updatedAt: now },
+    });
+    synced++;
+  }
+  return synced;
 }
 
 // ============================================================================
@@ -180,76 +215,64 @@ export const appRouter = router({
    * 获取用户关注的仓库列表
    * @description 从 GitHub API 获取认证用户关注的仓库列表
    */
-  getFollowing: publicProcedure
+  getFollowing: authenticatedProcedure
     .input(z.object({
       limit: z.number().min(1).max(100).default(30),
     }).optional())
     .query(async ({ ctx, input }) => {
-      console.log("[getFollowing] Fetching following repos...");
-      const github = createGitHubCollector();
       const limit = input?.limit ?? 30;
-
-      try {
-        const repos = await github.getFollowing(undefined, limit);
-        console.log("[getFollowing] Found repos:", repos.length);
-        const db = ctx.db;
-        const userId = await getOrCreateCurrentUserId(db);
-
-        // 关注时间属于用户关联，不写入全局 GitHub 仓库实体。
-        try {
-          for (const repo of repos) {
-            const starredAt = (repo as { starredAt?: Date }).starredAt;
-            if (starredAt) {
-              const storedRepos = await db
-                .select({
-                  id: repositories.id,
-                  githubRepositoryId: repositories.githubRepositoryId,
-                  fullName: repositories.fullName,
-                })
-                .from(repositories)
-                .where(or(
-                  eq(repositories.githubRepositoryId, repo.githubRepositoryId),
-                  eq(repositories.fullName, repo.fullName),
-                ));
-              const storedRepo = resolveFollowingRepositoryMatch(storedRepos, repo);
-              if (!storedRepo) continue;
-              await db
-                .insert(userWatchedRepositories)
-                .values({
-                  userId,
-                  repoId: storedRepo.id,
-                  repoFullName: repo.fullName,
-                  starredAt,
-                })
-                .onConflictDoUpdate({
-                  target: [userWatchedRepositories.userId, userWatchedRepositories.repoId],
-                  set: { starredAt, repoFullName: repo.fullName, isArchived: false, updatedAt: new Date() },
-                });
-            }
-          }
-        } catch (e) {
-          console.warn("[getFollowing] Failed to update starredAt:", e);
-        }
-
-        return repos;
-      } catch (err) {
-        console.error("[getFollowing] Error:", err);
-        throw err;
+      if (ctx.authMode === "invite-beta") {
+        const userId = await resolveRequestUserId(ctx);
+        const token = await resolveUserGitHubTokenForRequest(ctx, userId);
+        await enforceBetaQuota(ctx, "github_io", "getFollowing");
+        return fetchPublicFollowing(ctx, token, limit);
       }
+
+      const github = createGitHubCollector();
+      const repos = await github.getFollowing(undefined, limit);
+      const userId = await resolveRequestUserId(ctx);
+      try {
+        await syncWatchedFollowing(ctx.db, userId, repos);
+      } catch (error) {
+        console.warn("[getFollowing] Failed to update starredAt:", error);
+      }
+      return repos;
+    }),
+
+  syncFollowing: authenticatedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(30) }).default({}))
+    .output(z.object({ synced: z.number().int().nonnegative(), total: z.number().int().nonnegative() }))
+    .mutation(async ({ ctx, input }) => {
+      const userId = await resolveRequestUserId(ctx);
+      const token = await resolveUserGitHubTokenForRequest(ctx, userId);
+      await enforceBetaQuota(ctx, "github_io", "syncFollowing");
+      const following = ctx.authMode === "invite-beta"
+        ? await fetchPublicFollowing(ctx, token, input.limit)
+        : await createGitHubCollector().getFollowing(undefined, input.limit);
+      const synced = await ctx.db.transaction((tx) => syncWatchedFollowing(tx, userId, following, ctx.now?.()));
+      return { synced, total: following.length };
     }),
 
   /**
    * 获取仓库详细统计数据
    * @description 获取代码活跃度、Issues、PRs、贡献者和社区文件统计
    */
-  getRepositoryStats: publicProcedure
+  getRepositoryStats: authenticatedProcedure
     .input(z.object({
-      repo: z.string().regex(/^[^/]+\/[^/]+$/, "Invalid repository format. Expected: owner/repo"),
+      repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Invalid repository format. Expected: owner/repo"),
     }))
-    .query(async ({ input }) => {
-      const github = createGitHubCollector();
+    .query(async ({ ctx, input }) => {
       const [owner, name] = input.repo.split("/");
-      const stats = await github.getRepositoryStats(owner, name);
+      const beta = ctx.authMode === "invite-beta";
+      const createCollector = ctx.externalServices?.createGitHubCollector ?? createGitHubCollector;
+      const token = beta
+        ? await resolveUserGitHubTokenForRequest(ctx, await resolveRequestUserId(ctx))
+        : undefined;
+      await enforceBetaQuota(ctx, "github_io", "getRepositoryStats");
+      const stats = beta
+        ? await createCollector(token, { allowEnvFallback: false }).getRepositoryStats(owner, name, { publicOnly: true })
+          .catch(rethrowGitHubRepositoryError)
+        : await createCollector().getRepositoryStats(owner, name);
 
       return {
         repository: {
@@ -509,27 +532,34 @@ export const appRouter = router({
    * 采集仓库数据
    * @description 触发数据采集流程，拉取 GitHub 数据并存储到数据库
    */
-  collectRepository: publicProcedure
+  collectRepository: authenticatedProcedure
     .input(z.object({
-      repo: z.string().min(1), // 格式: owner/repo
+      repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "格式应为 owner/repo"),
       skipEmbeddings: z.boolean().optional(), // 是否跳过向量化（快速采集模式）
     }))
     .mutation(async ({ ctx, input }) => {
+      const db = ctx.db;
+      const userId = await resolveRequestUserId(ctx);
+      const beta = ctx.authMode === "invite-beta";
+      const token = await resolveUserGitHubTokenForRequest(ctx, userId);
+      await enforceBetaQuota(ctx, "github_io", "collectRepository");
+
       const repoKey = normalizeRepoKey(input.repo);
       if (activeRepositoryCollections.has(repoKey)) {
-        throw new Error("该仓库正在采集或向量化中，请稍后再试");
+        throw new TRPCError({ code: "CONFLICT", message: "该仓库正在采集或向量化中，请稍后再试" });
       }
 
       activeRepositoryCollections.add(repoKey);
 
-      const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
-      const pipeline = createPipeline(db);
       let backgroundTaskOwnsLock = false;
 
       console.log("[collectRepository] Starting collection for:", input.repo, "skipEmbeddings:", input.skipEmbeddings);
 
       try {
+        const makePipeline = ctx.externalServices?.createPipeline ?? createPipeline;
+        const pipeline = beta
+          ? makePipeline(db, { githubToken: token, allowEnvFallback: false, publicOnly: true })
+          : makePipeline(db);
         // 始终执行快速采集
         const result = await pipeline.run({
           repo: input.repo,
@@ -538,6 +568,12 @@ export const appRouter = router({
         console.log("[collectRepository] Quick collection result:", result);
 
         if (result.status !== "completed" || !result.repository || !result.collectionVersion) {
+          if (result.errorCode === "PRIVATE_REPOSITORY_NOT_ALLOWED") {
+            throw new TRPCError({ code: "FORBIDDEN", message: onlyPublicRepositoriesMessage });
+          }
+          if (result.errorCode === "GITHUB_CREDENTIAL_REQUIRED") {
+            throw new TRPCError({ code: "PRECONDITION_FAILED", message: "GitHub credential required" });
+          }
           throw new Error(result.error || "仓库采集未提交有效快照");
         }
 
@@ -556,7 +592,6 @@ export const appRouter = router({
         // 如果用户没有选择跳过向量化，启动后台向量化任务
         if (!input.skipEmbeddings && result.chunksCollected > 0) {
           console.log("[collectRepository] Starting background embedding for repo:", result.repository.id);
-          backgroundTaskOwnsLock = true;
           pipeline.runEmbeddingsInBackground(result.repository.id, result.collectionVersion).then((outcome) => {
             console.log("[collectRepository] Background embedding outcome:", outcome);
           }).catch((err) => {
@@ -564,12 +599,14 @@ export const appRouter = router({
           }).finally(() => {
             activeRepositoryCollections.delete(repoKey);
           });
+          backgroundTaskOwnsLock = true;
           result.embeddingInBackground = true;
         }
 
         const { collectionVersion: _collectionVersion, ...publicResult } = result;
         return publicResult;
       } catch (err) {
+        if (beta) rethrowGitHubRepositoryError(err);
         console.error("[collectRepository] Error:", err);
         throw err;
       } finally {
@@ -607,7 +644,7 @@ export const appRouter = router({
    * 启动可恢复的健康度分析
    * @description 在同一事务中创建持久任务和 execution，立即返回 executionId
    */
-  startHealthAnalysis: publicProcedure
+  startHealthAnalysis: authenticatedProcedure
     .input(z.object({
       repoFullName: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "格式应为 owner/repo"),
     }))
@@ -617,8 +654,10 @@ export const appRouter = router({
     }))
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
       await requireWatchedRepositoryByFullName(db, userId, input.repoFullName);
+      if (ctx.authMode === "invite-beta") await resolveUserGitHubTokenForRequest(ctx, userId);
+      await enforceBetaQuota(ctx, "job_enqueue", "startHealthAnalysis");
 
       const executionId = uuidv4();
       const idempotencyKey = healthAnalysisJobKey(input.repoFullName);
@@ -898,19 +937,24 @@ export const appRouter = router({
    * 仓库健康度分析接口
    * @description 对 GitHub 仓库进行全面分析，返回结构化的健康度报告
    */
-  analyzeRepository: publicProcedure
+  analyzeRepository: authenticatedProcedure
     /** 输入验证：使用 shared 包中定义的请求 Schema */
     .input(repositoryAnalysisRequestSchema)
     /** 输出验证：使用 shared 包中定义的分析结果 Schema */
     .output(repositoryAnalysisSchema)
     .mutation(async ({ ctx, input }) => {
       const { owner, repo, context } = input;
+      if (ctx.authMode === "invite-beta") {
+        const userId = await resolveRequestUserId(ctx);
+        await requireWatchedRepositoryByFullName(ctx.db, userId, `${owner}/${repo}`);
+        await enforceBetaQuota(ctx, "ai_io", "analyzeRepository");
+      }
 
       // 构建分析提示词
       const prompt = buildAnalysisPrompt(owner, repo, context);
 
       // 使用 AI 的结构化输出功能
-      const ai = getAI();
+      const ai = (ctx.externalServices?.getAI ?? getAI)();
       const result = await ai.structuredComplete<RepositoryAnalysis>(prompt, {
         schema: repositoryAnalysisSchema,
         toolName: "repository_analysis",
@@ -936,7 +980,7 @@ export const appRouter = router({
    * 语义搜索接口
    * @description 对已采集的仓库内容进行语义搜索，返回相关分块和 AI 生成的综合回答
    */
-  semanticSearch: publicProcedure
+  semanticSearch: authenticatedProcedure
     /** 输入验证：使用 shared 包中定义的搜索请求 Schema */
     .input(semanticSearchRequestSchema)
     /** 输出验证：使用 shared 包中定义的搜索响应 Schema */
@@ -953,18 +997,24 @@ export const appRouter = router({
       const [owner, repoName] = parts;
       const fullName = `${owner}/${repoName}`;
 
-      // 2. 获取仓库信息
+      const beta = ctx.authMode === "invite-beta";
+      const watchedRepoId = beta
+        ? await requireWatchedRepositoryByFullName(db, await resolveRequestUserId(ctx), fullName)
+        : undefined;
       const repository = await getRepositoryByFullName(db, fullName);
+      if (beta && repository?.id !== watchedRepoId) throw new TRPCError({ code: "NOT_FOUND" });
       if (!repository) {
         throw new Error(
           `Repository ${fullName} not found. Please collect the repository data first using the data collection pipeline.`
         );
       }
-      const userId = await getOrCreateCurrentUserId(db);
-      await requireWatchedRepository(db, userId, repository.id);
+      if (!beta) {
+        await requireWatchedRepository(db, await resolveRequestUserId(ctx), repository.id);
+      }
+      await enforceBetaQuota(ctx, "ai_io", "semanticSearch");
 
       // 3. 生成查询的 embedding 向量
-      const embedder = new BGEEmbeddingProvider();
+      const embedder = ctx.externalServices?.createEmbedder?.() ?? new BGEEmbeddingProvider();
       const queryEmbedding = await embedder.embed(input.query);
 
       // 4. 使用 pgvector 进行语义搜索
@@ -992,7 +1042,7 @@ ${contextText}
 
 请提供一个简洁、准确的回答。如果搜索结果不足以回答问题，请明确说明。`;
 
-        const ai = getAI();
+        const ai = (ctx.externalServices?.getAI ?? getAI)();
         answer = await ai.complete(prompt, {
           maxTokens: 500,
           temperature: 0.5,

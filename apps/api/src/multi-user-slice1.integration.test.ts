@@ -681,10 +681,10 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
       [{ url: url("") }, 400],
       [{ url: url("health,,getRepositories"), headers }, 400],
       [{ url: url("greet"), headers }, 403],
-      [{ url: url("graph.getRebuildGraphStatus"), headers }, 403],
+      [{ url: url("notAProcedure"), headers }, 403],
       [{ url: url("getRepositories,greet?batch=1"), headers }, 403],
-      [{ method: "POST", url: url("externalResources.requestContent"), headers, payload: mutation }, 403],
-      [{ method: "POST", url: url("updateRepoNote,externalResources.requestContent?batch=1"), headers, payload }, 403],
+      [{ method: "POST", url: url("greet"), headers, payload: mutation }, 403],
+      [{ method: "POST", url: url("updateRepoNote,greet?batch=1"), headers, payload }, 403],
       [{ method: "POST", url: url("health"), headers, payload: {} }, 405],
       [{ method: "POST", url: url("getRepositories,health?batch=1"), headers, payload }, 405],
       [{ url: url("updateRepoNote"), headers }, 405],
@@ -738,7 +738,6 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
     for (const [method, url] of [
       ["GET", "/docs"],
       ["GET", "/api/endpoints"],
-      ["POST", "/api/agent/workflow/stream"],
     ] as const) {
       const res = await app.inject({ method, url, headers: writeHeaders(a) });
       expect(res.statusCode).toBe(404);

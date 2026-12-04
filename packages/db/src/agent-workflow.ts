@@ -38,6 +38,10 @@ export interface RunWorkflowOptions {
   signal?: AbortSignal;
   /** Worker 重试时复用 API 已创建的 execution，而不是重复插入。 */
   resumeExecution?: boolean;
+  githubToken?: string;
+  allowEnvGitHubFallback?: boolean;
+  allowedRepos?: string[];
+  publicOnly?: boolean;
 }
 
 function getSystemPrompt(analysisType: string): string {
@@ -114,7 +118,13 @@ export async function runAgentWorkflow(
 
   try {
     options.signal?.throwIfAborted();
-    const agent = createAgent({ systemPrompt: getSystemPrompt(input.analysisType) });
+    const agent = createAgent({
+      systemPrompt: getSystemPrompt(input.analysisType),
+      githubToken: options.githubToken,
+      allowEnvGitHubFallback: options.allowEnvGitHubFallback,
+      allowedRepos: options.allowedRepos,
+      publicOnly: options.publicOnly,
+    });
 
     const repoList = input.repos.map((r) => `- ${r}`).join("\n");
     const prompt = `请对以下 GitHub 仓库进行${getAnalysisTypeLabel(input.analysisType)}：

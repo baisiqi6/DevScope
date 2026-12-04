@@ -42,4 +42,12 @@ export const adminProcedure = sessionOnlyProcedure.use(({ ctx, next }) => {
   return next();
 });
 
+export const maintenanceAdminProcedure = authenticatedProcedure.use(({ ctx, next }) => {
+  if (ctx.authMode === "invite-beta" &&
+      (ctx.principal?.authMethod !== "session" || ctx.principal.role !== "admin")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Administrator session required" });
+  }
+  return next();
+});
+
 export const router = t.router;

@@ -25,6 +25,7 @@ import { classifyRepositoryLicense, normalizeGitHubRepositoryId, type Repository
  * GitHub 仓库信息
  */
 export interface GitHubRepoInfo {
+  isPrivate?: boolean;
   githubRepositoryId: string;
   fullName: string;
   name: string;
@@ -177,6 +178,7 @@ export interface GitHubContentFile {
  * 用户关注的仓库
  */
 export interface GitHubFollowingRepo {
+  isPrivate?: boolean;
   githubRepositoryId: string;
   fullName: string;
   name: string;
@@ -274,16 +276,39 @@ export interface GitHubRepoStats {
 // GitHub 客户端
 // ============================================================================
 
+export class GitHubCredentialRequiredError extends Error {
+  constructor() {
+    super("需要显式提供 GitHub 凭据");
+    this.name = "GitHubCredentialRequiredError";
+  }
+}
+
+export class PrivateRepositoryNotAllowedError extends Error {
+  constructor() {
+    super("仅允许访问已确认公开的 GitHub 仓库");
+    this.name = "PrivateRepositoryNotAllowedError";
+  }
+}
+
+interface GitHubCollectorOptions {
+  allowEnvFallback?: boolean;
+}
+
+async function requirePublicRepository(repository: Promise<GitHubRepoInfo>): Promise<void> {
+  if ((await repository).isPrivate !== false) throw new PrivateRepositoryNotAllowedError();
+}
+
 /**
  * GitHub 数据采集客户端
  */
 export class GitHubCollector {
   private octokit: Octokit;
 
-  constructor(token?: string) {
-    this.octokit = new Octokit({
-      auth: token || process.env.GITHUB_TOKEN,
-    });
+  constructor(token?: string, options?: GitHubCollectorOptions) {
+    const allowEnvFallback = options?.allowEnvFallback !== false;
+    const auth = allowEnvFallback ? token || process.env.GITHUB_TOKEN : token?.trim();
+    if (!allowEnvFallback && !auth) throw new GitHubCredentialRequiredError();
+    this.octokit = new Octokit({ auth });
   }
 
   /**
@@ -297,6 +322,7 @@ export class GitHubCollector {
 
     return {
       githubRepositoryId: normalizeGitHubRepositoryId(data.id),
+      isPrivate: typeof data.private === "boolean" ? Boolean(data.private) : undefined,
       fullName: data.full_name,
       name: data.name,
       owner: data.owner.login,
@@ -403,7 +429,11 @@ export class GitHubCollector {
    * @param limit - 返回数量限制，默认 100
    * @returns 用户关注的仓库列表
    */
-  async getFollowing(username?: string, limit: number = 100): Promise<GitHubFollowingRepo[]> {
+  async getFollowing(
+    username?: string,
+    limit: number = 100,
+    options?: { publicOnly?: boolean },
+  ): Promise<GitHubFollowingRepo[]> {
     const repos: GitHubFollowingRepo[] = [];
     let page = 1;
     const perPage = 100;
@@ -429,11 +459,13 @@ export class GitHubCollector {
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const repo = (item as any).repo || item;
+        if (options?.publicOnly && repo.private !== false) continue;
         // starred_at 在 item 顶层，不在 repo 内
         const starredAt = (item as any).starred_at || repo.updated_at;
 
         repos.push({
           githubRepositoryId: normalizeGitHubRepositoryId(repo.id),
+          isPrivate: typeof repo.private === "boolean" ? repo.private : undefined,
           fullName: repo.full_name,
           name: repo.name,
           owner: repo.owner.login,
@@ -766,7 +798,8 @@ export class GitHubCollector {
   async getReleases(
     owner: string,
     repo: string,
-    limit: number = 5
+    limit: number = 5,
+    options?: { publicOnly?: boolean },
   ): Promise<GitHubRelease[]> {
     try {
       // 先尝试获取正式的 releases
@@ -776,8 +809,9 @@ export class GitHubCollector {
         per_page: limit,
       });
 
-      if (releases.length > 0) {
-        return releases.map((release: any) => ({
+      return releases
+        .filter((release) => release.draft !== true && (!options?.publicOnly || Boolean(release.published_at)))
+        .map((release: any) => ({
           // Octokit parses JSON integer IDs as JavaScript numbers. The API URL
           // retains the exact decimal ID even beyond Number.MAX_SAFE_INTEGER.
           id: releaseIdFromApiUrl(release.url),
@@ -800,9 +834,6 @@ export class GitHubCollector {
           })),
           isPrerelease: release.prerelease || false,
         }));
-      }
-
-      return [];
     } catch (error) {
       console.error(`[getReleases] Failed to fetch releases for ${owner}/${repo}:`, error);
       throw error;
@@ -812,8 +843,15 @@ export class GitHubCollector {
   /**
    * 获取仓库详细统计数据（完整分析）
    */
-  async getRepositoryStats(owner: string, repo: string): Promise<GitHubRepoStats> {
-    // 并行获取所有数据
+  async getRepositoryStats(
+    owner: string,
+    repo: string,
+    options?: { publicOnly?: boolean },
+  ): Promise<GitHubRepoStats> {
+    const repositoryRequest = this.getRepository(owner, repo);
+    if (options?.publicOnly) await requirePublicRepository(repositoryRequest);
+
+    // 并行获取详细数据
     const [
       repository,
       branches,
@@ -825,7 +863,7 @@ export class GitHubCollector {
       commitStats,
       communityFiles,
     ] = await Promise.all([
-      this.getRepository(owner, repo),
+      repositoryRequest,
       this.getBranches(owner, repo),
       this.getTags(owner, repo),
       this.getContributors(owner, repo),
@@ -932,6 +970,7 @@ export class GitHubCollector {
       includeCommits?: boolean;
       issuesLimit?: number;
       commitsLimit?: number;
+      publicOnly?: boolean;
     } = {}
   ): Promise<{
     repository: GitHubRepoInfo;
@@ -948,8 +987,11 @@ export class GitHubCollector {
       commitsLimit = 10,
     } = options;
 
+    const repositoryRequest = this.getRepository(owner, repo);
+    if (options.publicOnly) await requirePublicRepository(repositoryRequest);
+
     const [repository, readmeData, issues, commits] = await Promise.all([
-      this.getRepository(owner, repo),
+      repositoryRequest,
       includeReadme ? this.getReadme(owner, repo) : Promise.resolve(null),
       includeIssues
         ? this.getIssues(owner, repo, { limit: issuesLimit })
@@ -976,8 +1018,8 @@ export class GitHubCollector {
 /**
  * 创建默认的 GitHub 采集客户端
  */
-export function createGitHubCollector(token?: string): GitHubCollector {
-  return new GitHubCollector(token);
+export function createGitHubCollector(token?: string, options?: GitHubCollectorOptions): GitHubCollector {
+  return new GitHubCollector(token, options);
 }
 
 /**
