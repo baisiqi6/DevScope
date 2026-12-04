@@ -8,7 +8,9 @@
  */
 
 import { z } from "zod";
-import { router, publicProcedure } from "./trpc";
+import { TRPCError } from "@trpc/server";
+import { router, publicProcedure, authenticatedProcedure } from "./trpc";
+import { resolveRequestUserId } from "./context";
 import { createAI, BGEEmbeddingProvider } from "@devscope/ai";
 import {
   semanticSearchRepoChunks,
@@ -292,14 +294,14 @@ export const appRouter = router({
    * 获取仓库列表
    * @description 获取已采集的仓库列表
    */
-  getRepositories: publicProcedure
+  getRepositories: authenticatedProcedure
     .input(z.object({
       limit: z.number().min(1).max(100).default(50),
       offset: z.number().min(0).default(0),
     }).default({}))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
+      const userId = await resolveRequestUserId(ctx);
 
       const repos = await db
         .select({
@@ -570,22 +572,30 @@ export const appRouter = router({
     }),
 
   // 更新仓库备注
-  updateRepoNote: publicProcedure
+  updateRepoNote: authenticatedProcedure
     .input(z.object({
       repoId: z.number(),
       note: z.string(),
     }))
     .mutation(async ({ ctx, input }) => {
       const db = ctx.db;
-      const userId = await getOrCreateCurrentUserId(db);
-      await requireWatchedRepository(db, userId, input.repoId);
-      await db
+      const userId = await resolveRequestUserId(ctx);
+      const isInviteBeta = ctx.authMode === "invite-beta-slice1";
+      if (!isInviteBeta) await requireWatchedRepository(db, userId, input.repoId);
+      const update = db
         .update(userWatchedRepositories)
         .set({ notes: input.note || null, updatedAt: new Date() })
         .where(and(
           eq(userWatchedRepositories.userId, userId),
           eq(userWatchedRepositories.repoId, input.repoId),
+          isInviteBeta ? eq(userWatchedRepositories.isArchived, false) : undefined,
         ));
+      if (isInviteBeta) {
+        const [updated] = await update.returning({ repoId: userWatchedRepositories.repoId });
+        if (!updated) throw new TRPCError({ code: "NOT_FOUND", message: "Repository not found" });
+      } else {
+        await update;
+      }
       return { success: true };
     }),
 

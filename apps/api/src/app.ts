@@ -1,0 +1,332 @@
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
+import { resolveActiveSession, type Db } from "@devscope/db";
+import { TRPCError, getTRPCErrorFromUnknown } from "@trpc/server";
+import { getHTTPStatusCodeFromError } from "@trpc/server/http";
+import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
+import {
+  hasSessionCookie,
+  isAuthorizedWrite,
+  readRequestSession,
+  registerAuthRoutes,
+  type InviteBetaConfig,
+  type InviteBetaOptions,
+} from "./auth-routes";
+import type { Context } from "./context";
+import { appRouter } from "./router";
+import { registerDocsRoute } from "./docs";
+import { registerAgentWorkflowSSE } from "./routes/sse/agent-workflow";
+import { registerReportsRoutes } from "./routes/reports";
+import { registerWorkflowStatusRoute } from "./routes/workflow-status";
+import { parseTRPCQueryInput, unwrapTRPCInput } from "./trpc-input";
+import { fastifyOptions } from "./server-options";
+
+type ApiAppOptions = { mode: "single-user"; db: Db } | ({ mode: "invite-beta-slice1" } & InviteBetaOptions);
+
+function createSingleUserTRPCHandler(db: Db) {
+  return async (req: any, reply: any) => {
+    const path = (req.params as { path: string }).path;
+
+    try {
+      const context: Context = { db, req, res: reply.raw };
+      const caller = appRouter.createCaller(context);
+
+      // 解析输入 - 支持批量请求格式
+      let input: any = undefined;
+
+      if (req.method === "GET") {
+        // GET 请求：从查询参数获取
+        const query = req.query as Record<string, string>;
+        if (query.input) {
+          input = parseTRPCQueryInput(query.input);
+        }
+      } else {
+        // POST 请求：支持批量请求格式
+        const body = await req.body;
+        const requestBody = body as any;
+
+        input = unwrapTRPCInput(requestBody);
+      }
+
+      // 调用路由（支持批量请求）
+      let result: any;
+
+      // 检测批量请求格式: "getRepository,getReleases"
+      if (path.includes(',')) {
+        console.log("[tRPC] ✅ Detected batch request, path:", path);
+        const paths = path.split(',');
+        const batchInputs = Array.isArray(input) ? input : [input];
+
+        // 处理批量请求
+        const batchResults = await Promise.allSettled(
+          paths.map((p, i) => (caller as any)[p](batchInputs[i]))
+        );
+
+        // 格式化批量响应
+        result = batchResults.map((settled, index) => {
+          if (settled.status === 'fulfilled') {
+            return { result: { data: settled.value } };
+          } else {
+            console.error(`[tRPC] Batch item ${index} failed:`, settled.reason);
+            return {
+              error: {
+                message: settled.reason?.message || 'Batch item failed',
+                code: -32603,
+                data: paths[index],
+              }
+            };
+          }
+        });
+      } else {
+        // 单个请求
+        result = await (caller as any)[path](input);
+      }
+
+      // 返回结果（支持批量请求响应格式）
+      reply.send(path.includes(',')
+        ? result  // 批量请求：直接返回数组
+        : {       // 单个请求：包装在 result.data 中
+            result: {
+              data: result,
+            },
+          }
+      );
+    } catch (error: any) {
+      console.error("[tRPC] Error caught in createTRPCHandle:");
+      console.error("[tRPC] Error type:", typeof error);
+      console.error("[tRPC] Error name:", error?.name);
+      console.error("[tRPC] Error message:", error?.message);
+      console.error("[tRPC] Error stack:", error?.stack);
+
+      // Zod 验证错误
+      if (error.code === "invalid_type" || error.code === "ZodError") {
+        console.error("[tRPC] Zod validation error");
+        reply.code(400).send({
+          error: {
+            message: error.message || "Validation failed",
+            code: "BAD_REQUEST",
+            issues: error.issues || [error],
+          },
+        });
+        return;
+      }
+
+      // 其他错误 - 返回详细的错误信息
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorDetails = {
+        message: errorMessage,
+        code: -32603,
+        name: error?.name,
+        ...(process.env.NODE_ENV === "development" && { stack: error?.stack }),
+      };
+
+      console.error("[tRPC] Sending error response:", errorDetails);
+      reply.code(500).send({
+        error: errorDetails,
+      });
+    }
+  };
+}
+
+const sliceProcedures = {
+  health: { kind: "query", auth: "anonymous" },
+  getRepositories: { kind: "query", auth: "authenticated" },
+  updateRepoNote: { kind: "mutation", auth: "authenticated" },
+} as const;
+
+type SliceProcedure = keyof typeof sliceProcedures;
+
+function isSliceProcedure(path: string): path is SliceProcedure {
+  return Object.hasOwn(sliceProcedures, path);
+}
+
+function hasClaimedUserId(input: unknown): boolean {
+  return typeof input === "object" && input !== null && Object.hasOwn(input, "userId");
+}
+
+function readSliceInputs(req: FastifyRequest, rawInput: unknown, count: number, batch: boolean): unknown[] {
+  const input: unknown = req.method === "GET" && rawInput !== undefined
+    ? JSON.parse(typeof rawInput === "string" ? rawInput : "")
+    : req.body;
+  if (batch && Array.isArray(input)) return input;
+
+  if (typeof input === "object" && input !== null && Object.keys(input).some((key) => /^\d+$/.test(key))) {
+    const indexed = input as Record<string, unknown>;
+    // Only read indices that correspond to admitted procedures.
+    return Array.from({ length: count }, (_, index) => unwrapTRPCInput({ 0: indexed[index] }));
+  }
+  return [unwrapTRPCInput(input)];
+}
+
+function sliceError(error: unknown) {
+  const trpcError = getTRPCErrorFromUnknown(error);
+  const { code } = trpcError;
+  const httpStatus = getHTTPStatusCodeFromError(trpcError);
+  const messages: Partial<Record<typeof code, string>> = {
+    BAD_REQUEST: "Invalid request",
+    UNAUTHORIZED: "Authentication required",
+    FORBIDDEN: "Forbidden",
+    NOT_FOUND: "Repository not found",
+    METHOD_NOT_SUPPORTED: "Method not allowed",
+  };
+  return {
+    error: {
+      message: messages[code] ?? "Request failed",
+      code: TRPC_ERROR_CODES_BY_KEY[code],
+      data: { code, httpStatus },
+    },
+  };
+}
+
+function registerSliceTRPC(app: FastifyInstance, config: InviteBetaConfig) {
+  const admitted = new WeakMap<FastifyRequest, {
+    paths: SliceProcedure[];
+    kind: "query" | "mutation";
+    needsSession: boolean;
+  }>();
+
+  for (const prefix of ["/trpc", "/api/trpc"]) {
+    app.all(prefix + "/:path?", {
+      onRequest: async (req, reply) => {
+        const { path } = req.params as { path?: string };
+        const paths = (path ?? "").split(",");
+        if (paths.some((name) => !name)) {
+          await reply.code(400).send(sliceError(new TRPCError({ code: "BAD_REQUEST" })));
+          return;
+        }
+        if (!paths.every(isSliceProcedure)) {
+          await reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+          return;
+        }
+        const kind = req.method === "GET" ? "query" : req.method === "POST" ? "mutation" : null;
+        if (!kind || paths.some((name) => sliceProcedures[name].kind !== kind)) {
+          await reply.code(405).send(sliceError(new TRPCError({ code: "METHOD_NOT_SUPPORTED" })));
+          return;
+        }
+
+        const needsSession = paths.some((name) => sliceProcedures[name].auth === "authenticated");
+        if (needsSession && !hasSessionCookie(req)) {
+          await reply.code(401).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
+          return;
+        }
+        if ((kind === "mutation" && req.headers.origin !== config.origin) ||
+            Object.hasOwn(req.headers, "x-user-id") || Object.hasOwn(req.query as object, "userId")) {
+          await reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+          return;
+        }
+        admitted.set(req, { paths, kind, needsSession });
+      },
+    }, async (req, reply) => {
+      const preflight = admitted.get(req);
+      if (!preflight) return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+      const { paths, kind, needsSession } = preflight;
+      const active = needsSession ? await readRequestSession(req, config) : null;
+      if (needsSession && !active) {
+        return reply.code(401).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
+      }
+      if (kind === "mutation" && (!active || !isAuthorizedWrite(req, config, active.principal))) {
+        return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+      }
+      const query = req.query as Record<string, unknown>;
+      const batch = paths.length > 1 || query.batch === "1";
+      let inputs: unknown[];
+      try {
+        inputs = readSliceInputs(req, query.input, paths.length, batch);
+      } catch {
+        return reply.code(400).send(sliceError(new TRPCError({ code: "BAD_REQUEST" })));
+      }
+      if (hasClaimedUserId(req.body) || inputs.some(hasClaimedUserId)) {
+        return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+      }
+      const caller = appRouter.createCaller({
+        db: config.db,
+        req,
+        res: reply,
+        authMode: "invite-beta-slice1",
+        principal: active?.principal ?? null,
+      });
+      const results = [];
+      let usedSession = false;
+      for (const [index, path] of paths.entries()) {
+        try {
+          // Each procedure validates the transported input against its own schema.
+          const procedure = caller[path] as (input: unknown) => Promise<unknown>;
+          const data = await procedure(inputs[index]);
+          results.push({ result: { data } });
+          usedSession ||= sliceProcedures[path].auth === "authenticated";
+        } catch (error) {
+          const formatted = sliceError(error);
+          if (!batch) return reply.code(formatted.error.data.httpStatus).send(formatted);
+          results.push(formatted);
+        }
+      }
+      if (active && usedSession) {
+        // Idle expiry slides only after successful use. A failed touch must not hide a committed mutation.
+        await resolveActiveSession(config.db, {
+          pepper: config.sessionPepper,
+          sessionToken: active.sessionToken,
+          now: config.now(),
+        }).catch(() => undefined);
+      }
+      return reply.send(batch ? results : results[0]);
+    });
+  }
+}
+
+export function buildApiApp(options: ApiAppOptions): FastifyInstance {
+  if (options.mode === "single-user") {
+    const app = Fastify(fastifyOptions);
+    const handler = createSingleUserTRPCHandler(options.db);
+    app.all("/trpc/:path", handler);
+    app.all("/api/trpc/:path", handler);
+
+    void app.register(cors, {
+      origin: "*",
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+    });
+    void app.register(async (server) => {
+      await registerDocsRoute(server);
+      await registerAgentWorkflowSSE(server);
+      await registerReportsRoutes(server);
+      await registerWorkflowStatusRoute(server);
+    });
+    return app;
+  }
+
+  if (!options.sessionPepper.trim()) throw new Error("Session pepper is required");
+  const origin = new URL(options.origin);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== options.origin) {
+    throw new Error("Expected a single HTTP origin");
+  }
+  const callback = new URL(options.oauthCallbackUrl);
+  if (!["http:", "https:"].includes(callback.protocol) || callback.username || callback.password || callback.hash) {
+    throw new Error("Expected a fixed HTTP OAuth callback URL");
+  }
+  const config: InviteBetaConfig = {
+    ...options,
+    allowedScopes: [...(options.allowedScopes ?? [])],
+    cookieSecure: options.cookieSecure ?? true,
+    now: options.now ?? (() => new Date()),
+  };
+
+  // OAuth callbacks carry one-time credentials in the URL.
+  const app = Fastify({ ...fastifyOptions, logger: false });
+  app.addHook("onRequest", async (req, reply) => {
+    reply.header("Cache-Control", "no-store").header("Vary", "Origin");
+    if (req.headers.origin === config.origin) {
+      reply.header("Access-Control-Allow-Origin", config.origin).header("Access-Control-Allow-Credentials", "true");
+    }
+  });
+  app.setErrorHandler<FastifyError>((error, _req, reply) => {
+    const status = error.statusCode;
+    if (status && status >= 400 && status < 500) {
+      return reply.code(status).send({ error: "INVALID_REQUEST" });
+    }
+    return reply.code(500).send({ error: "INTERNAL_SERVER_ERROR" });
+  });
+  registerAuthRoutes(app, config);
+  registerSliceTRPC(app, config);
+  return app;
+}

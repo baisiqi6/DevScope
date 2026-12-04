@@ -1,26 +1,28 @@
-/**
- * @package @devscope/api
- * @description tRPC 请求上下文
- *
- * 为每个请求提供共享的数据库实例和其他依赖。
- * 数据库连接池在服务启动时创建，所有请求复用同一实例。
- *
- * @module context
- */
-
-import "./env";
+import type { Db } from "@devscope/db";
+import { TRPCError } from "@trpc/server";
 import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify";
-import { createDb, type Db } from "@devscope/db";
+import { getOrCreateCurrentUserId } from "./current-user";
 
-// 服务启动时创建共享的数据库实例
-const db = createDb();
-
-export async function createContext({ req, res }: CreateFastifyContextOptions) {
-  return {
-    db,
-    req,
-    res,
-  };
+export interface SessionPrincipal {
+  kind: "user";
+  userId: number;
+  role: "member" | "admin";
+  sessionId: number;
+  csrfTokenHash: string;
 }
 
-export type Context = Awaited<ReturnType<typeof createContext>>;
+export interface Context extends Pick<CreateFastifyContextOptions, "req" | "res"> {
+  db: Db;
+  authMode?: "single-user" | "invite-beta-slice1";
+  principal?: SessionPrincipal | null;
+}
+
+export async function resolveRequestUserId(ctx: Context): Promise<number> {
+  if (ctx.authMode === "invite-beta-slice1") {
+    if (ctx.principal?.kind !== "user") {
+      throw new TRPCError({ code: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    return ctx.principal.userId;
+  }
+  return getOrCreateCurrentUserId(ctx.db);
+}
