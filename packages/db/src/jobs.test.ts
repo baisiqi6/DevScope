@@ -1,5 +1,9 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  blockJobForAuth,
+  cancelRunningJob,
+  cancelUserPendingJobs,
   claimNextJob,
   enqueueJob,
   enqueueRestartableJob,
@@ -36,11 +40,28 @@ describe("持久任务队列", () => {
     })).resolves.toBe(created);
 
     expect(values).toHaveBeenCalledWith(expect.objectContaining({
-      userId: 7,
+      ownerUserId: 7,
+      principalKind: "user",
+      principalKey: "user:7",
+      source: "manual",
       type: "radar.discover.github",
       idempotencyKey: "radar:2026-07-16",
       maxAttempts: 3,
     }));
+  });
+
+  it("系统任务使用独立主体并默认标记为 scheduled", async () => {
+    const returning = vi.fn().mockResolvedValue([createJob()]);
+    const values = vi.fn(() => ({ onConflictDoNothing: vi.fn(() => ({ returning })) }));
+    const db = { insert: vi.fn(() => ({ values })) };
+    const input = { principalKind: "system", type: "scheduled", idempotencyKey: "today" } as const;
+
+    await enqueueJob(db as any, { ...input, principalKey: "system:scheduler" });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      ownerUserId: null, principalKind: "system", principalKey: "system:scheduler", source: "scheduled",
+    }));
+    await expect(enqueueJob(db as any, { ...input, principalKey: "system:" })).rejects.toThrow();
+    expect(values).toHaveBeenCalledTimes(1);
   });
 
   it("幂等键冲突时返回已有任务", async () => {
@@ -65,7 +86,7 @@ describe("持久任务队列", () => {
     })).resolves.toBe(existing);
   });
 
-  it("可重启任务在终态时原子重排队", async () => {
+  it("可重启任务在 blocked_auth 时原子重排队", async () => {
     const restarted = createJob({
       type: "graph.rebuild",
       idempotencyKey: "graph:rebuild",
@@ -74,6 +95,7 @@ describe("持久任务队列", () => {
     });
     const insertReturning = vi.fn().mockResolvedValue([]);
     const updateReturning = vi.fn().mockResolvedValue([restarted]);
+    const where = vi.fn((_condition: Parameters<PgDialect["sqlToQuery"]>[0]) => ({ returning: updateReturning }));
     const db = {
       insert: vi.fn(() => ({
         values: vi.fn(() => ({
@@ -82,7 +104,7 @@ describe("持久任务队列", () => {
       })),
       update: vi.fn(() => ({
         set: vi.fn(() => ({
-          where: vi.fn(() => ({ returning: updateReturning })),
+          where,
         })),
       })),
     };
@@ -93,6 +115,8 @@ describe("持久任务队列", () => {
       idempotencyKey: "graph:rebuild",
       payload: { requestedAt: "2026-07-29T00:00:00.000Z" },
     })).resolves.toEqual({ job: restarted, enqueued: true });
+    expect(new PgDialect().sqlToQuery(where.mock.calls[0][0]).params)
+      .toEqual(["user:7", "graph.rebuild", "graph:rebuild", "succeeded", "dead", "cancelled", "blocked_auth"]);
   });
 
   it("可重启任务活跃时返回现有任务", async () => {
@@ -146,13 +170,13 @@ describe("持久任务队列", () => {
           onConflictDoNothing: vi.fn(() => ({ returning: insertReturning })),
         })),
       })),
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn(() => ({
-            orderBy: vi.fn(() => ({ limit: activeLimit })),
-          })),
-        })),
-      })),
+      select: vi.fn()
+        .mockReturnValueOnce({ from: vi.fn(() => ({ where: vi.fn(() => ({
+          orderBy: vi.fn(() => ({ limit: vi.fn().mockResolvedValue([]) })),
+        })) })) })
+        .mockReturnValueOnce({ from: vi.fn(() => ({ where: vi.fn(() => ({
+          orderBy: vi.fn(() => ({ limit: activeLimit })),
+        })) })) }),
     };
 
     await expect(enqueueRepositoryIdentityBackfillJob(db as any, {
@@ -173,14 +197,12 @@ describe("持久任务队列", () => {
     const insertReturning = vi.fn().mockResolvedValue([]);
     const activeLimit = vi.fn().mockResolvedValue([]);
     const terminalLimit = vi.fn().mockResolvedValue([terminal]);
+    const emptyQuery = { from: vi.fn(() => ({
+      where: vi.fn(() => ({ orderBy: vi.fn(() => ({ limit: activeLimit })) })),
+    })) };
     const select = vi.fn()
-      .mockReturnValueOnce({
-        from: vi.fn(() => ({
-          where: vi.fn(() => ({
-            orderBy: vi.fn(() => ({ limit: activeLimit })),
-          })),
-        })),
-      })
+      .mockReturnValueOnce(emptyQuery)
+      .mockReturnValueOnce(emptyQuery)
       .mockReturnValueOnce({
         from: vi.fn(() => ({
           where: vi.fn(() => ({ limit: terminalLimit })),
@@ -199,6 +221,20 @@ describe("持久任务队列", () => {
       userId: 7,
       version: "v1",
     })).rejects.toThrow(/new version/i);
+  });
+
+  it("repository identity 保留迁移前已使用的一次性版本", async () => {
+    const legacy = createJob({ type: "repository.identity.backfill", status: "succeeded" });
+    const where = vi.fn((_condition: Parameters<PgDialect["sqlToQuery"]>[0]) => ({
+      orderBy: vi.fn(() => ({ limit: vi.fn().mockResolvedValue([legacy]) })),
+    }));
+    const db = { select: vi.fn(() => ({ from: vi.fn(() => ({ where })) })), insert: vi.fn() };
+
+    await expect(enqueueRepositoryIdentityBackfillJob(db as any, { version: "v1" }))
+      .rejects.toThrow(/new version/i);
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(new PgDialect().sqlToQuery(where.mock.calls[0][0]).params)
+      .toEqual(["user", "repository.identity.backfill", "repository:identity:backfill:v1"]);
   });
 
   it("使用租约领取可执行任务并增加 attempt", async () => {
@@ -290,6 +326,40 @@ describe("持久任务队列", () => {
     expect(secondSet).toHaveBeenCalledWith(expect.objectContaining({ status: "dead" }));
   });
 
+  it.each([
+    ["blocked_auth", blockJobForAuth],
+    ["cancelled", cancelRunningJob],
+  ] as const)("只有持有效租约的 Worker 能将运行中任务转为 %s", async (status, transition) => {
+    const now = new Date("2026-12-04T00:00:00Z");
+    const job = createJob({ status });
+    const returning = vi.fn().mockResolvedValueOnce([job]).mockResolvedValueOnce([]);
+    const where = vi.fn((_condition: Parameters<PgDialect["sqlToQuery"]>[0]) => ({ returning }));
+    const set = vi.fn(() => ({ where }));
+    const db = { update: vi.fn(() => ({ set })) };
+
+    await expect(transition(db as any, 1, "worker-1", "reason", now)).resolves.toBe(job);
+    expect(set).toHaveBeenCalledWith({
+      status, leaseOwner: null, leaseExpiresAt: null, lastError: "reason", completedAt: now, updatedAt: now,
+    });
+    expect(new PgDialect().sqlToQuery(where.mock.calls[0][0]).params)
+      .toEqual([1, "running", "worker-1", expect.any(String)]);
+    await expect(transition(db as any, 1, "worker-2", "reason", now)).rejects.toThrow(/租约/);
+  });
+
+  it("只取消指定用户的 queued 与 retry_wait 任务", async () => {
+    const now = new Date("2026-12-04T00:00:00Z");
+    const returning = vi.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    const where = vi.fn((_condition: Parameters<PgDialect["sqlToQuery"]>[0]) => ({ returning }));
+    const set = vi.fn(() => ({ where }));
+    const db = { update: vi.fn(() => ({ set })) };
+
+    await expect(cancelUserPendingJobs(db as any, 7, "reason", now)).resolves.toBe(2);
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ status: "cancelled", lastError: "reason", completedAt: now }));
+    const condition = new PgDialect().sqlToQuery(where.mock.calls[0][0]);
+    expect(condition.sql).toContain('"jobs"."owner_user_id"');
+    expect(condition.params).toEqual([7, "user", "queued", "retry_wait"]);
+  });
+
   it("仅由当前租约持有者续租", async () => {
     const renewed = createJob({ status: "running", leaseOwner: "worker-1" });
     const returning = vi.fn().mockResolvedValue([renewed]);
@@ -310,7 +380,10 @@ function createJob(overrides: Record<string, unknown> = {}) {
   const now = new Date("2026-07-16T00:00:00.000Z");
   return {
     id: 1,
-    userId: 7,
+    ownerUserId: 7,
+    principalKind: "user",
+    principalKey: "user:7",
+    source: "manual",
     type: "radar.discover.github",
     idempotencyKey: "radar:2026-07-16",
     payload: { period: "7d" },

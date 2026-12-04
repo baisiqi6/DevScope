@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { router, publicProcedure, authenticatedProcedure } from "../trpc";
+import { router, authenticatedProcedure } from "../trpc";
 import {
   enqueueRestartableJob,
   getJobByIdempotencyKey,
@@ -14,8 +14,7 @@ import {
   rebuildRepoGraphResultSchema,
   repoGraphSchema,
 } from "@devscope/shared";
-import { getOrCreateCurrentUserId } from "../current-user";
-import { resolveRequestUserId } from "../context";
+import { enforceBetaQuota, resolveRequestUserId, resolveUserGitHubTokenForRequest } from "../context";
 
 export const graphRouter = router({
   getRepoGraph: authenticatedProcedure
@@ -25,15 +24,17 @@ export const graphRouter = router({
       return getRepoGraphData(ctx.db, userId);
     }),
 
-  startRebuildGraph: publicProcedure
+  startRebuildGraph: authenticatedProcedure
     .output(z.object({
       status: z.literal("running"),
       startedAt: z.string(),
       alreadyRunning: z.boolean(),
     }))
     .mutation(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      const requestedAt = new Date();
+      const userId = await resolveRequestUserId(ctx);
+      await resolveUserGitHubTokenForRequest(ctx, userId);
+      await enforceBetaQuota(ctx, "job_enqueue", "graph.startRebuildGraph");
+      const requestedAt = ctx.now?.() ?? new Date();
       const { job, enqueued } = await enqueueRestartableJob(ctx.db, {
         userId,
         type: GRAPH_REBUILD_JOB,
@@ -51,11 +52,11 @@ export const graphRouter = router({
       };
     }),
 
-  getRebuildGraphStatus: publicProcedure
+  getRebuildGraphStatus: authenticatedProcedure
     .output(rebuildGraphStatusSchema)
     .query(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      const job = await getJobByIdempotencyKey(ctx.db, userId, GRAPH_REBUILD_JOB_KEY);
+      const userId = await resolveRequestUserId(ctx);
+      const job = await getJobByIdempotencyKey(ctx.db, userId, GRAPH_REBUILD_JOB_KEY, GRAPH_REBUILD_JOB);
 
       if (!job) {
         return {
@@ -87,13 +88,15 @@ export const graphRouter = router({
         };
       }
 
-      if (job.status === "dead" || job.status === "cancelled") {
+      if (job.status === "dead" || job.status === "cancelled" || job.status === "blocked_auth") {
         return {
           status: "failed" as const,
           startedAt,
           finishedAt: job.completedAt?.toISOString() ?? job.updatedAt.toISOString(),
           result: null,
-          error: job.lastError ?? (job.status === "cancelled" ? "图谱重建已取消" : "图谱重建失败"),
+          error: job.status === "blocked_auth"
+            ? "GitHub credential required"
+            : job.lastError ?? (job.status === "cancelled" ? "图谱重建已取消" : "图谱重建失败"),
           progress,
         };
       }

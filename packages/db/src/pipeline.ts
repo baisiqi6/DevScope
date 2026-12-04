@@ -18,7 +18,7 @@ import {
   type SourceErrorKind,
   type SourceSnapshot,
 } from "./index";
-import { GitHubCollector, parseRepoFullName } from "./github";
+import { GitHubCollector, GitHubCredentialRequiredError, parseRepoFullName, PrivateRepositoryNotAllowedError } from "./github";
 import { TextChunker, BGEEmbeddingProvider } from "@devscope/ai";
 import { classifyRepositoryLicense, GitHubClient, type RepositoryLicenseStatus } from "@devscope/shared";
 import { parseSbomPackages, type SbomPackage } from "./repo-graph";
@@ -51,6 +51,7 @@ interface TextChunk {
 interface CollectionResult {
   status: CollectionStatus;
   error?: string;
+  errorCode?: "PRIVATE_REPOSITORY_NOT_ALLOWED" | "GITHUB_CREDENTIAL_REQUIRED";
   warning?: string;
   repository?: {
     id: number;
@@ -154,6 +155,10 @@ export interface EmbeddingProgressCallback {
 export interface PipelineConfig {
   /** GitHub Token（可选） */
   githubToken?: string;
+  /** 是否允许回退到进程级 GitHub token（默认允许） */
+  allowEnvFallback?: boolean;
+  /** 是否只采集已确认公开的仓库（默认关闭） */
+  publicOnly?: boolean;
   /** BGE-M3 API 基础 URL（默认：http://localhost:9999/v1） */
   bgeApiUrl?: string;
   /** 数据库连接字符串 */
@@ -203,16 +208,23 @@ export interface PipelineInput {
 export class DataCollectionPipeline {
   private db: Db;
   private github: GitHubCollector;
+  private explicitGitHubToken: string | undefined;
   private chunker: import("@devscope/ai").TextChunker;
   private embedder: import("@devscope/ai").BGEEmbeddingProvider;
   private config: Required<PipelineConfig>;
 
   constructor(db: Db, config: PipelineConfig = {}) {
     this.db = db;
+    this.explicitGitHubToken = config.githubToken;
+    const allowEnvFallback = config.allowEnvFallback ?? true;
 
     // 设置默认值
     this.config = {
-      githubToken: config.githubToken || process.env.GITHUB_TOKEN || "",
+      githubToken: allowEnvFallback
+        ? config.githubToken || process.env.GITHUB_TOKEN || ""
+        : config.githubToken?.trim() || "",
+      allowEnvFallback,
+      publicOnly: config.publicOnly ?? false,
       bgeApiUrl: config.bgeApiUrl || process.env.BGE_API_URL || "http://localhost:9999/v1",
       dbUrl: config.dbUrl || process.env.DATABASE_URL || "",
       chunkMaxTokens: config.chunkMaxTokens || 500,
@@ -231,9 +243,10 @@ export class DataCollectionPipeline {
     // 初始化组件
     console.log("[Pipeline] Initializing components...");
     try {
-      this.github = new GitHubCollector(this.config.githubToken);
+      this.github = new GitHubCollector(this.config.githubToken, { allowEnvFallback });
       console.log("[Pipeline] GitHubCollector initialized");
     } catch (err) {
+      if (err instanceof GitHubCredentialRequiredError) throw err;
       console.error("[Pipeline] Failed to initialize GitHubCollector:", err);
       throw new Error(`Failed to initialize GitHubCollector: ${err}`);
     }
@@ -453,30 +466,33 @@ export class DataCollectionPipeline {
   }
 
   private async resolveLicenseStatus(
+    github: GitHubCollector,
     owner: string,
     repo: string,
     license: string | null,
   ): Promise<RepositoryLicenseStatus> {
     const basicStatus = classifyRepositoryLicense(license);
     if (basicStatus === "standard_open_source") return basicStatus;
-    const getLicenseText = (this.github as unknown as {
+    const getLicenseText = (github as unknown as {
       getLicenseText?: (owner: string, repo: string) => Promise<string | null>;
     }).getLicenseText;
     if (!getLicenseText) return basicStatus;
     try {
-      return classifyRepositoryLicense(license, await getLicenseText.call(this.github, owner, repo));
+      return classifyRepositoryLicense(license, await getLicenseText.call(github, owner, repo));
     } catch {
       return "unknown";
     }
   }
 
   private async prepareReleaseSnapshot(
+    github: GitHubCollector,
     owner: string,
     repo: string,
+    publicOnly: boolean,
   ): Promise<SourceSnapshot<ReturnType<typeof this.toStoredRelease>>> {
     try {
       const githubReleases = z.array(githubReleaseSchema).parse(
-        await this.github.getReleases(owner, repo, 10),
+        await github.getReleases(owner, repo, 10, { publicOnly }),
       );
       return {
         status: "success",
@@ -498,6 +514,7 @@ export class DataCollectionPipeline {
     fullName: string,
     enabled: boolean,
     githubToken: string,
+    allowEnvFallback: boolean,
   ): Promise<
     | { status: "success"; packages: SbomPackage[] }
     | { status: "failure"; error: string }
@@ -505,7 +522,7 @@ export class DataCollectionPipeline {
   > {
     if (!enabled) return { status: "skipped" };
     try {
-      const ghClient = new GitHubClient(githubToken || undefined);
+      const ghClient = new GitHubClient(githubToken || undefined, { allowEnvFallback });
       const raw = await ghClient.getSbom(fullName);
       if (raw === null) return { status: "success", packages: [] };
       const envelope = sbomEnvelopeSchema.parse(raw);
@@ -522,10 +539,16 @@ export class DataCollectionPipeline {
     const startTime = Date.now();
     const { owner, repo } = parseRepoFullName(input.repo);
 
-    // 合并配置：input.config 优先于构造时的 this.config
+    // 运行配置可进一步收紧 GitHub 访问限制。
+    const allowEnvFallback = this.config.allowEnvFallback && input.config?.allowEnvFallback !== false;
     const effectiveConfig = {
       ...this.config,
       ...input.config,
+      githubToken: allowEnvFallback
+        ? input.config?.githubToken ?? this.config.githubToken
+        : (input.config?.githubToken ?? this.explicitGitHubToken)?.trim() || "",
+      allowEnvFallback,
+      publicOnly: this.config.publicOnly || input.config?.publicOnly === true,
     };
 
     console.log("[Pipeline] ======= PIPELINE START =======");
@@ -543,6 +566,7 @@ export class DataCollectionPipeline {
 
     let status: CollectionStatus = "processing";
     let error: string | undefined;
+    let errorCode: CollectionResult["errorCode"];
     let warning: string | undefined;
     let repository: CollectionResult["repository"];
     let chunksCollected = 0;
@@ -555,7 +579,12 @@ export class DataCollectionPipeline {
       console.log("[Pipeline] Step 1: Collecting GitHub data...");
 
       // 1. 采集 GitHub 数据
-      const githubData = await this.github.collectRepository(owner, repo, {
+      const github = effectiveConfig.allowEnvFallback === this.config.allowEnvFallback &&
+        effectiveConfig.githubToken === this.config.githubToken
+        ? this.github
+        : new GitHubCollector(effectiveConfig.githubToken, { allowEnvFallback });
+      const githubData = await github.collectRepository(owner, repo, {
+        publicOnly: effectiveConfig.publicOnly,
         includeReadme: effectiveConfig.includeReadme,
         includeIssues: effectiveConfig.includeIssues,
         includeCommits: effectiveConfig.includeCommits,
@@ -614,13 +643,14 @@ export class DataCollectionPipeline {
       // 3. 在事务外准备可选来源，并保留 success([]) / failure / skipped。
       const [hackernews, releases, sbom, licenseStatus] = await Promise.all([
         this.prepareHackerNewsSnapshot(repo, effectiveConfig.hnLimit, effectiveConfig.includeHackernews),
-        this.prepareReleaseSnapshot(owner, repo),
+        this.prepareReleaseSnapshot(github, owner, repo, effectiveConfig.publicOnly),
         this.prepareSbomSnapshot(
           githubData.repository.fullName,
           effectiveConfig.includeSbom,
           effectiveConfig.githubToken,
+          effectiveConfig.allowEnvFallback,
         ),
-        this.resolveLicenseStatus(owner, repo, githubData.repository.license),
+        this.resolveLicenseStatus(github, owner, repo, githubData.repository.license),
       ]);
       hnItemsCollected = hackernews.status === "success" ? hackernews.items.length : 0;
       sbomPackages = sbom.status === "success" ? sbom.packages : undefined;
@@ -677,6 +707,11 @@ export class DataCollectionPipeline {
       console.log("[Pipeline] ======= PIPELINE COMPLETED SUCCESSFULLY =======");
     } catch (err) {
       status = "failed";
+      if (err instanceof PrivateRepositoryNotAllowedError) {
+        errorCode = "PRIVATE_REPOSITORY_NOT_ALLOWED";
+      } else if (err instanceof GitHubCredentialRequiredError) {
+        errorCode = "GITHUB_CREDENTIAL_REQUIRED";
+      }
       console.error("[Pipeline] ======= ERROR START =======");
       console.error("[Pipeline] Error:", err);
       console.error("[Pipeline] Error type:", typeof err);
@@ -705,6 +740,7 @@ export class DataCollectionPipeline {
       hnItemsCollected,
       status,
       error,
+      errorCode,
       warning,
       duration,
       sbomPackages,

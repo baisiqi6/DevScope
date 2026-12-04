@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
-import type { Db } from "@devscope/db";
+import { parseCredentialEncryptionKey, type Db } from "@devscope/db";
 import { TRPCError, getTRPCErrorFromUnknown } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
@@ -25,6 +25,7 @@ import { registerReportsRoutes } from "./routes/reports";
 import { registerWorkflowStatusRoute } from "./routes/workflow-status";
 import { parseTRPCQueryInput, unwrapTRPCInput } from "./trpc-input";
 import { fastifyOptions } from "./server-options";
+import { PrincipalRateLimiter } from "./rate-limit";
 
 type ApiAppOptions = { mode: "single-user"; db: Db } | ({ mode: "invite-beta" } & InviteBetaOptions);
 
@@ -141,9 +142,6 @@ const sessionOnlyMutation = { ...authenticatedMutation, sessionOnly: true } as c
 const adminQuery = { ...sessionOnlyQuery, auth: "admin" } as const;
 const adminMutation = { ...sessionOnlyMutation, auth: "admin" } as const;
 const disabled = { status: "disabled", reason: "disabled" } as const;
-const deferredExternalIO = { status: "disabled", reason: "deferred_external_io" } as const;
-const deferredWorkerJob = { status: "disabled", reason: "deferred_worker_job" } as const;
-const systemAdminOnly = { status: "disabled", reason: "system_admin_only" } as const;
 
 export const inviteBetaRouteRegistry = {
   health: anonymousQuery,
@@ -205,6 +203,7 @@ export const inviteBetaRouteRegistry = {
   "graph.getRepoGraph": authenticatedQuery,
   "discovery.getTrending": authenticatedQuery,
   "discovery.getRadar": authenticatedQuery,
+  "discovery.getSharedDiscovery": authenticatedQuery,
 
   "invite.create": adminMutation,
   "invite.list": adminQuery,
@@ -219,23 +218,24 @@ export const inviteBetaRouteRegistry = {
 
   greet: disabled,
 
-  getFollowing: deferredExternalIO,
-  getRepositoryStats: deferredExternalIO,
-  collectRepository: deferredExternalIO,
-  analyzeRepository: deferredExternalIO,
-  semanticSearch: deferredExternalIO,
+  getFollowing: authenticatedQuery,
+  syncFollowing: authenticatedMutation,
+  getRepositoryStats: authenticatedQuery,
+  collectRepository: authenticatedMutation,
+  analyzeRepository: authenticatedMutation,
+  semanticSearch: authenticatedMutation,
 
-  startHealthAnalysis: deferredWorkerJob,
-  "externalResources.requestContent": deferredWorkerJob,
-  "graph.startRebuildGraph": deferredWorkerJob,
-  "graph.getRebuildGraphStatus": deferredWorkerJob,
-  "discovery.startRadarSync": deferredWorkerJob,
-  "discovery.getRadarSyncStatus": deferredWorkerJob,
-  "discovery.startTrendingSync": deferredWorkerJob,
-  "discovery.getTrendingSyncStatus": deferredWorkerJob,
+  startHealthAnalysis: authenticatedMutation,
+  "externalResources.requestContent": authenticatedMutation,
+  "graph.startRebuildGraph": authenticatedMutation,
+  "graph.getRebuildGraphStatus": authenticatedQuery,
+  "discovery.startRadarSync": authenticatedMutation,
+  "discovery.getRadarSyncStatus": authenticatedQuery,
+  "discovery.startTrendingSync": authenticatedMutation,
+  "discovery.getTrendingSyncStatus": authenticatedQuery,
 
-  "discovery.startRepositoryIdentityBackfill": systemAdminOnly,
-  "discovery.getRepositoryIdentityBackfillStatus": systemAdminOnly,
+  "discovery.startRepositoryIdentityBackfill": adminMutation,
+  "discovery.getRepositoryIdentityBackfillStatus": adminQuery,
 } as const;
 
 type RouteRegistry = typeof inviteBetaRouteRegistry;
@@ -299,18 +299,23 @@ function sliceError(error: unknown) {
     FORBIDDEN: "Forbidden",
     NOT_FOUND: "Resource not found",
     CONFLICT: "Conflict",
+    TOO_MANY_REQUESTS: "Rate limit exceeded",
+    PRECONDITION_FAILED: "GitHub credential required",
+    SERVICE_UNAVAILABLE: "Service unavailable",
     METHOD_NOT_SUPPORTED: "Method not allowed",
   };
   return {
     error: {
-      message: messages[code] ?? "Request failed",
+      message: code === "FORBIDDEN" && trpcError.message === "Only public repositories are supported"
+        ? trpcError.message
+        : messages[code] ?? "Request failed",
       code: TRPC_ERROR_CODES_BY_KEY[code],
       data: { code, httpStatus },
     },
   };
 }
 
-function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) {
+function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig, rateLimiter: PrincipalRateLimiter) {
   const admitted = new WeakMap<FastifyRequest, {
     paths: AdmittedBetaProcedure[];
     kind: "query" | "mutation";
@@ -392,6 +397,9 @@ function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) 
         principal: principal ?? null,
         sessionPepper: config.sessionPepper,
         now: config.now,
+        credentialEncryptionKey: config.credentialEncryptionKey,
+        externalServices: config.externalServices,
+        rateLimiter,
         ...(active && "sessionToken" in active ? { sessionToken: active.sessionToken } : {}),
         onSessionRotated(rotated) {
           context.sessionToken = rotated.sessionToken;
@@ -458,10 +466,15 @@ export function buildApiApp(options: ApiAppOptions): FastifyInstance {
   }
   const config: InviteBetaConfig = {
     ...options,
+    credentialEncryptionKey: options.credentialEncryptionKey === undefined
+      ? undefined
+      : parseCredentialEncryptionKey(options.credentialEncryptionKey),
     allowedScopes: [...(options.allowedScopes ?? [])],
     cookieSecure: options.cookieSecure ?? true,
     now: options.now ?? (() => new Date()),
   };
+
+  const rateLimiter = new PrincipalRateLimiter(config.rateLimits, config.now);
 
   // OAuth callbacks carry one-time credentials in the URL.
   const app = Fastify({ ...fastifyOptions, logger: false });
@@ -479,8 +492,9 @@ export function buildApiApp(options: ApiAppOptions): FastifyInstance {
     return reply.code(500).send({ error: "INTERNAL_SERVER_ERROR" });
   });
   registerAuthRoutes(app, config);
-  registerInviteBetaTRPC(app, config);
+  registerInviteBetaTRPC(app, config, rateLimiter);
   void app.register(async (server) => {
+    await registerAgentWorkflowSSE(server, { inviteBeta: config, rateLimiter });
     await registerReportsRoutes(server, { inviteBeta: config });
     await registerWorkflowStatusRoute(server, { inviteBeta: config });
   });

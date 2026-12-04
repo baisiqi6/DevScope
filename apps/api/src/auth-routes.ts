@@ -9,12 +9,14 @@ import {
   resolveActivePersonalAccessToken,
   resolveActiveSession,
   revokeSessionByToken,
+  upsertGitHubCredential,
   verifySecretTokenHash,
   type Db,
 } from "@devscope/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { PatPrincipal, RotatedSession, SessionPrincipal } from "./context";
+import type { ExternalServicesOverrides, PatPrincipal, RotatedSession, SessionPrincipal } from "./context";
+import type { RateLimitConfig } from "./rate-limit";
 
 export interface GitHubOAuthProvider {
   /** Builds GitHub's authorization URL using code_challenge_method=S256. */
@@ -46,9 +48,12 @@ export interface InviteBetaOptions {
   allowedScopes?: string[];
   cookieSecure?: boolean;
   now?: () => Date;
+  credentialEncryptionKey?: string | Buffer;
+  rateLimits?: Partial<RateLimitConfig>;
+  externalServices?: ExternalServicesOverrides;
 }
 
-export type InviteBetaConfig = Required<InviteBetaOptions>;
+export type InviteBetaConfig = InviteBetaOptions & Required<Pick<InviteBetaOptions, "allowedScopes" | "cookieSecure" | "now">>;
 
 const bindingCookie = "devscope_oauth_bind";
 const sessionCookie = "devscope_session";
@@ -335,7 +340,7 @@ export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfi
       }
       const loginAt = now();
       completingLogin = true;
-      const { user, session, sessionToken, csrfToken } = await completeGitHubOAuthLogin(db, {
+      const loginInput = {
         pepper,
         providerSubject,
         providerLogin: viewer.login,
@@ -345,7 +350,18 @@ export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfi
         inviteTokenHash: consumed.inviteTokenHash,
         previousSessionToken: readCookie(req, sessionCookie),
         now: loginAt,
-      });
+      };
+      const encryptionKey = config.credentialEncryptionKey;
+      const { user, session, sessionToken, csrfToken } = encryptionKey === undefined
+        ? await completeGitHubOAuthLogin(db, loginInput)
+        : await db.transaction(async (tx) => {
+            const login = await completeGitHubOAuthLogin(tx as unknown as Db, loginInput);
+            await upsertGitHubCredential(tx, {
+              userId: login.user.id, providerSubject, accessToken,
+              grantedScopes: loginInput.grantedScopes, encryptionKey, now: loginAt,
+            });
+            return login;
+          }, { isolationLevel: "read committed" });
       setSessionCookies(reply, config, { sessionToken, csrfToken, expiresAt: session.expiresAt, now: loginAt });
       return reply.send({ authenticated: true, user: { id: user.id, role: user.role, name: user.name }, csrfToken });
     } catch (error) {

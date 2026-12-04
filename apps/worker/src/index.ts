@@ -9,6 +9,7 @@ import {
   assertTechnologyStackStorageModeSupported,
   closeDb,
   createDb,
+  parseCredentialEncryptionKey,
   parseTechnologyStackStorageMode,
   TECHNOLOGY_STACK_SUPPORTED_MODES,
 } from "@devscope/db";
@@ -21,6 +22,14 @@ assertTechnologyStackStorageModeSupported(
   TECHNOLOGY_STACK_SUPPORTED_MODES,
 );
 
+const rawAuthMode = process.env.WORKER_AUTH_MODE ?? process.env.API_AUTH_MODE ?? "single-user";
+if (rawAuthMode !== "single-user" && rawAuthMode !== "invite-beta") {
+  throw new Error("WORKER_AUTH_MODE or API_AUTH_MODE must be single-user or invite-beta");
+}
+const inviteBeta = rawAuthMode === "invite-beta";
+const credentialEncryptionKey = inviteBeta
+  ? parseCredentialEncryptionKey(process.env.GITHUB_CREDENTIAL_ENCRYPTION_KEY ?? "")
+  : undefined;
 const db = createDb();
 
 // 启动一致性：缺表/cleaned+legacy/未回填组合 fail closed（Phase B 分层检查）。
@@ -51,6 +60,8 @@ try {
     db,
     {
       workerId,
+      credentialEncryptionKey,
+      allowEnvGitHubFallback: !inviteBeta,
       pollIntervalMs: readPositiveInteger("WORKER_POLL_INTERVAL_MS", 5_000),
       leaseDurationMs: readPositiveInteger("WORKER_LEASE_DURATION_MS", 5 * 60_000),
       recoveryIntervalMs: readPositiveInteger("WORKER_RECOVERY_INTERVAL_MS", 60_000),

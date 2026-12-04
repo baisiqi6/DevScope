@@ -602,7 +602,7 @@ describe.skipIf(!connectionString)("invite beta slice 3A over Fastify and isolat
     const disabled = await mutation(alias, "admin.users.disable", writeHeaders(a), { targetUserId: b.user.id });
     expect(data(disabled)).toEqual({
       user: { id: b.user.id, name: b.user.name, role: "member", accountStatus: "disabled" },
-      revokedSessions: 2, revokedPats: 2,
+      revokedSessions: 2, revokedPats: 2, revokedGitHubCredentials: 0, cancelledJobs: 0,
     });
     for (const headers of [readHeaders(b), readHeaders(spareLogin), bearer(patRead.token), bearer(patWrite.token)]) {
       expect((await get(mePath, headers)).statusCode).toBe(401);
@@ -613,7 +613,7 @@ describe.skipIf(!connectionString)("invite beta slice 3A over Fastify and isolat
     expect(login.json()).toEqual({ error: "ACCOUNT_INACTIVE" });
     expect(await auditByAction("admin.user.disable")).toEqual([expect.objectContaining({
       actorUserId: a.user.id, actorKind: "admin", targetId: String(b.user.id), outcome: "success",
-      metadata: { previousStatus: "active", revokedSessions: 2, revokedPats: 2 },
+      metadata: { previousStatus: "active", revokedSessions: 2, revokedPats: 2, revokedGitHubCredentials: 0, cancelledJobs: 0 },
     })]);
   });
 });

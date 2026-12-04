@@ -5,6 +5,7 @@ vi.mock("@devscope/db", async (importOriginal) => {
   return {
     ...actual,
     getLatestGitHubTrendingSnapshot: vi.fn(),
+    getLatestSharedGitHubDiscoverySnapshot: vi.fn(),
     listRadarCandidates: vi.fn(),
     enqueueRestartableJob: vi.fn(),
     enqueueRepositoryIdentityBackfillJob: vi.fn(),
@@ -18,8 +19,10 @@ import {
   enqueueRepositoryIdentityBackfillJob,
   getJobByIdempotencyKey,
   getLatestGitHubTrendingSnapshot,
+  getLatestSharedGitHubDiscoverySnapshot,
   getLatestRepositoryIdentityBackfillJob,
   GITHUB_DISCOVERY_JOB_KEY,
+  GITHUB_DISCOVERY_JOB,
   RepositoryIdentityBackfillVersionUsedError,
   users,
 } from "@devscope/db";
@@ -71,13 +74,40 @@ describe("discovery router", () => {
       });
   });
 
+  it("将共享发现的快照与条目时间序列化为 ISO 字符串", async () => {
+    const fetchedAt = new Date("2026-08-17T01:00:00.000Z");
+    const createdAt = new Date("2026-08-17T01:01:00.000Z");
+    const updatedAt = new Date("2026-08-17T01:02:00.000Z");
+    vi.mocked(getLatestSharedGitHubDiscoverySnapshot).mockResolvedValueOnce({
+      snapshot: {
+        id: 1, source: "github_search", snapshotDate: "2026-08-17", query: "is:public",
+        queryFingerprint: "fixture", entryCount: 1, fetchedAt, createdAt, updatedAt,
+      },
+      entries: [{
+        id: 2, snapshotId: 1, rank: 1, githubRepoId: null, fullName: "owner/repo", name: "repo", owner: "owner",
+        url: "https://github.com/owner/repo", description: null, language: null,
+        stars: 10, forks: 2, openIssues: 0, topics: [], evidence: {}, createdAt,
+      }],
+    }).mockResolvedValueOnce(null);
+    const caller = discoveryRouter.createCaller({ db: {} } as never);
+
+    await expect(caller.getSharedDiscovery()).resolves.toMatchObject({
+      snapshot: { fetchedAt: fetchedAt.toISOString(), createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString() },
+      entries: [{ fullName: "owner/repo", createdAt: createdAt.toISOString() }],
+    });
+    await expect(caller.getSharedDiscovery()).resolves.toBeNull();
+  });
+
   it("手动同步复用固定幂等任务", async () => {
     const now = new Date("2026-08-17T01:00:00.000Z");
     enqueue.mockResolvedValue({
       enqueued: true,
       job: {
         id: 1,
-        userId: 7,
+        ownerUserId: 7,
+        principalKind: "user",
+        principalKey: "user:7",
+        source: "manual",
         type: "trending.sync.github",
         idempotencyKey: "trending:github:all",
         payload: {
@@ -164,6 +194,7 @@ describe("discovery router", () => {
       expect.anything(),
       7,
       GITHUB_DISCOVERY_JOB_KEY,
+      GITHUB_DISCOVERY_JOB,
     );
   });
 
@@ -189,13 +220,12 @@ describe("discovery router", () => {
   });
 
   it("复用终态 one-shot version 时拒绝伪报 running", async () => {
-    enqueueIdentity.mockRejectedValue(
-      new RepositoryIdentityBackfillVersionUsedError("v1", "succeeded"),
-    );
+    const error = new RepositoryIdentityBackfillVersionUsedError("v1", "succeeded");
+    enqueueIdentity.mockRejectedValue(error);
     const caller = discoveryRouter.createCaller({ db: createUserDb() } as never);
 
     await expect(caller.startRepositoryIdentityBackfill({ version: "v1" }))
-      .rejects.toThrow(/new version/i);
+      .rejects.toMatchObject({ code: "CONFLICT", message: error.message });
   });
 
   it("将 succeeded identity job 区分为 blocked 而不是普通成功", async () => {
@@ -238,7 +268,10 @@ function createRadarJob(overrides: Record<string, unknown> = {}) {
   const now = new Date("2026-08-17T02:00:00.000Z");
   return {
     id: 2,
-    userId: 7,
+    ownerUserId: 7,
+    principalKind: "user",
+    principalKey: "user:7",
+    source: "manual",
     type: "radar.discover.github",
     idempotencyKey: GITHUB_DISCOVERY_JOB_KEY,
     payload: {
@@ -269,7 +302,10 @@ function createIdentityJob(overrides: Record<string, unknown> = {}) {
   const now = new Date("2026-08-18T02:00:00.000Z");
   return {
     id: 9,
-    userId: 7,
+    ownerUserId: null,
+    principalKind: "system",
+    principalKey: "system:maintenance",
+    source: "maintenance",
     type: "repository.identity.backfill",
     idempotencyKey: "repository:identity:backfill:v1",
     payload: { requestedAt: now.toISOString(), version: "v1" },

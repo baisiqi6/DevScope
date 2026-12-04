@@ -97,6 +97,7 @@ export * from "./external-resource-ingestion";
  * GitHub 数据采集
  */
 export * from "./github";
+export * from "./github-credentials";
 
 /**
  * 数据采集 Pipeline

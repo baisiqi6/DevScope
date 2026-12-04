@@ -3,6 +3,8 @@ import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { recordAuditEvent } from "./audit";
 import type { Db } from "./index";
+import { revokeUserGitHubCredential } from "./github-credentials";
+import { cancelUserPendingJobs } from "./jobs";
 import { authIdentities, invitations, oauthStates, personalAccessTokens, sessions, users } from "./schema";
 import type { Invitation, PersonalAccessToken, User } from "./schema";
 
@@ -779,6 +781,8 @@ export async function disableUserAccount(db: Db, {
       isNull(personalAccessTokens.revokedAt),
     )).returning({ id: personalAccessTokens.id });
     const revokedPats = pats.length;
+    const revokedGitHubCredentials = await revokeUserGitHubCredential(tx, targetUserId, now);
+    const cancelledJobs = await cancelUserPendingJobs(tx, targetUserId, "用户账号已停用", now);
     await recordAuditEvent(tx, {
       actorUserId: adminUserId,
       actorKind: "admin",
@@ -786,9 +790,9 @@ export async function disableUserAccount(db: Db, {
       outcome: "success",
       targetType: "user",
       targetId: String(targetUserId),
-      metadata: { previousStatus: existing.accountStatus, revokedSessions, revokedPats },
+      metadata: { previousStatus: existing.accountStatus, revokedSessions, revokedPats, revokedGitHubCredentials, cancelledJobs },
       now,
     });
-    return { user, revokedSessions, revokedPats };
+    return { user, revokedSessions, revokedPats, revokedGitHubCredentials, cancelledJobs };
   });
 }

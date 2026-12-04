@@ -4,7 +4,7 @@
  * PostgreSQL 是完整报告的事实来源；文件系统只保留为可选导出缓存。
  */
 
-import { and, desc, eq, ne, notExists, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { competitiveAnalysisReportSchema } from "@devscope/shared";
 import type { Db } from "./index";
@@ -36,7 +36,7 @@ function conflictingWorkflowJobs(db: Db, executionId: string | typeof workflowRe
   return db.select({ id: jobs.id }).from(jobs).where(and(
     eq(jobs.type, HEALTH_ANALYSIS_JOB),
     eq(sql<string>`${jobs.payload}->>'executionId'`, executionId),
-    ne(jobs.userId, userId),
+    or(isNull(jobs.ownerUserId), ne(jobs.ownerUserId, userId)),
   ));
 }
 

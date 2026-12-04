@@ -25,6 +25,8 @@ import {
   revokeSessionByToken,
   rotatePersonalAccessToken,
 } from "./auth";
+import { resolveActiveGitHubCredential, upsertGitHubCredential } from "./github-credentials";
+import { enqueueJob, SYSTEM_SCHEDULER_PRINCIPAL_KEY, type EnqueueJobInput } from "./jobs";
 import * as schema from "./schema";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -43,6 +45,7 @@ describeIntegration("persistent auth on PostgreSQL", () => {
   const otherDb = drizzle(otherPool, { schema });
   const invitationIds: number[] = [];
   const stateHashes: string[] = [];
+  const jobIds: number[] = [];
 
   beforeAll(async () => {
     const [a, b] = await Promise.all([
@@ -69,6 +72,9 @@ describeIntegration("persistent auth on PostgreSQL", () => {
     if (invitationIds.length) {
       await db.delete(schema.invitations)
         .where(inArray(schema.invitations.id, invitationIds.splice(0)));
+    }
+    if (jobIds.length) {
+      await db.delete(schema.jobs).where(inArray(schema.jobs.id, jobIds.splice(0)));
     }
     await db.delete(schema.users).where(like(schema.users.name, `${fixturePrefix}%`));
   });
@@ -629,6 +635,27 @@ describeIntegration("persistent auth on PostgreSQL", () => {
       createPersonalAccessToken(db, patInput),
       createPersonalAccessToken(otherDb, patInput),
     ]);
+    const encryptionKey = Buffer.alloc(32, 1);
+    const accessToken = "synthetic-github-credential";
+    const credential = { userId: target.user.id, encryptionKey, now };
+    const storedCredential = await upsertGitHubCredential(db, {
+      ...credential, providerSubject: "disable-target", accessToken, grantedScopes: "", expiresAt: later(1000),
+    });
+    expect(storedCredential.encryptedAccessToken).not.toContain(accessToken);
+    expect(await resolveActiveGitHubCredential(db, credential)).toMatchObject({ accessToken });
+    expect(await resolveActiveGitHubCredential(db, { ...credential, now: later(1000) })).toBeNull();
+
+    const enqueueFixture = async (input: EnqueueJobInput) => {
+      const job = await enqueueJob(db, input);
+      jobIds.push(job.id);
+      return job;
+    };
+    const job = { type: "auth-integration", idempotencyKey: "disable-account" };
+    const targetJob = await enqueueFixture({ ...job, userId: target.user.id });
+    const retryJob = await enqueueFixture({ ...job, idempotencyKey: "disable-account-retry", userId: target.user.id });
+    const otherJob = await enqueueFixture({ ...job, userId: admin.id });
+    const systemJob = await enqueueFixture({ ...job, principalKind: "system", principalKey: SYSTEM_SCHEDULER_PRINCIPAL_KEY });
+    await db.update(schema.jobs).set({ status: "retry_wait" }).where(eq(schema.jobs.id, retryJob.id));
     const disabledAt = later(100);
     const input = { adminUserId: admin.id, targetUserId: target.user.id, now: disabledAt };
     await expect(disableUserAccount(db, { ...input, targetUserId: admin.id }))
@@ -638,7 +665,7 @@ describeIntegration("persistent auth on PostgreSQL", () => {
 
     expect(await disableUserAccount(db, input)).toEqual({
       user: { id: target.user.id, name: target.user.name, role: "member", accountStatus: "disabled" },
-      revokedSessions: 2, revokedPats: 2,
+      revokedSessions: 2, revokedPats: 2, revokedGitHubCredentials: 1, cancelledJobs: 2,
     });
     const storedSessions = await db.select({ revokedAt: schema.sessions.revokedAt }).from(schema.sessions)
       .where(eq(schema.sessions.userId, target.user.id));
@@ -646,14 +673,29 @@ describeIntegration("persistent auth on PostgreSQL", () => {
     const storedPats = await listPersonalAccessTokens(db, { userId: target.user.id });
     expect(storedPats.map(({ revokedAt }) => revokedAt)).toEqual([disabledAt, disabledAt]);
 
+    expect(await resolveActiveGitHubCredential(db, { ...credential, now: disabledAt })).toBeNull();
+    const [revokedCredential] = await db.select({ revokedAt: schema.githubCredentials.revokedAt })
+      .from(schema.githubCredentials).where(eq(schema.githubCredentials.userId, target.user.id));
+    expect(revokedCredential.revokedAt).toEqual(disabledAt);
+    const updatedJobs = await db.select({ id: schema.jobs.id, status: schema.jobs.status })
+      .from(schema.jobs).where(inArray(schema.jobs.id, jobIds));
+    expect(updatedJobs).toHaveLength(4);
+    expect(updatedJobs).toEqual(expect.arrayContaining([
+      { id: targetJob.id, status: "cancelled" },
+      { id: retryJob.id, status: "cancelled" },
+      { id: otherJob.id, status: "queued" },
+      { id: systemJob.id, status: "queued" },
+    ]));
+
     const auth = { pepper, now: disabledAt };
     const [event] = await readActorAudit(admin.id);
     expect(event).toMatchObject({
       actorKind: "admin", action: "admin.user.disable", outcome: "success",
       targetType: "user", targetId: String(target.user.id),
-      metadata: { previousStatus: "active", revokedSessions: 2, revokedPats: 2 },
+      metadata: { previousStatus: "active", revokedSessions: 2, revokedPats: 2, revokedGitHubCredentials: 1, cancelledJobs: 2 },
     });
     const auditJson = JSON.stringify(event);
+    expect(auditJson).not.toContain(accessToken);
     for (const { token } of pats) {
       expect(await resolveActivePersonalAccessToken(db, { ...auth, token, touch: true })).toBeNull();
       expect(auditJson).not.toContain(token);
@@ -667,7 +709,7 @@ describeIntegration("persistent auth on PostgreSQL", () => {
       }
     }
     expect(await disableUserAccount(db, { ...input, now: later(101) }))
-      .toMatchObject({ revokedSessions: 0, revokedPats: 0 });
+      .toMatchObject({ revokedSessions: 0, revokedPats: 0, revokedGitHubCredentials: 0, cancelledJobs: 0 });
     await expect(bootstrapAdminUser(db, { userId: target.user.id, now: disabledAt }))
       .rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
   });

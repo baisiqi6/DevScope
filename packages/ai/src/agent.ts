@@ -60,6 +60,12 @@ export interface DevScopeAgentConfig {
   enabledTools?: string[];
   /** 单次执行允许的最大工具轮次 */
   maxToolRounds?: number;
+  githubToken?: string;
+  /** 默认允许单用户从环境变量获取 GitHub 凭据 */
+  allowEnvGitHubFallback?: boolean;
+  allowedRepos?: string[];
+  /** 只采集已确认公开的仓库 */
+  publicOnly?: boolean;
 }
 
 /**
@@ -136,18 +142,49 @@ export const ReportGenerateToolInputSchema = z.object({
 // Tool Handlers
 // ============================================================================
 
+type GitHubToolConfig = Pick<DevScopeAgentConfig, "githubToken" | "allowEnvGitHubFallback" | "publicOnly"> & {
+  allowedRepos?: ReadonlySet<string>;
+};
+
+function createRepoClient(fullName: string, config: GitHubToolConfig) {
+  if (config.allowedRepos && !config.allowedRepos.has(fullName.toLowerCase())) {
+    throw new Error("Repository is not allowed");
+  }
+  const { githubToken, allowEnvGitHubFallback } = config;
+  if (allowEnvGitHubFallback === false && !githubToken?.trim()) {
+    throw new Error("GitHub credential required");
+  }
+  return new GitHubClient(githubToken, { allowEnvFallback: allowEnvGitHubFallback });
+}
+
+async function fetchRepositoryData(
+  client: GitHubClient,
+  owner: string,
+  repo: string,
+  options: { publicOnly?: boolean; issuesLimit?: number; commitsLimit?: number },
+) {
+  const repository = client.getRepository(owner, repo);
+  if (options.publicOnly && (await repository).isPrivate !== false) {
+    throw new Error("Only public repositories are supported");
+  }
+  return Promise.all([
+    repository,
+    options.issuesLimit === undefined ? undefined : client.getIssues(owner, repo, options.issuesLimit),
+    options.commitsLimit === undefined ? undefined : client.getCommits(owner, repo, options.commitsLimit),
+  ]);
+}
+
 /**
  * repo-fetch 工具处理器
  */
-async function handleRepoFetch(input: z.infer<typeof RepoFetchToolInputSchema>) {
+async function handleRepoFetch(input: z.infer<typeof RepoFetchToolInputSchema>, config: GitHubToolConfig) {
   const [owner, repo] = input.repo.split("/");
-  const client = new GitHubClient();
-
-  const [repository, issues, commits] = await Promise.all([
-    client.getRepository(owner, repo),
-    input.includeIssues ? client.getIssues(owner, repo, input.issuesLimit) : Promise.resolve(undefined),
-    input.includeCommits ? client.getCommits(owner, repo, input.commitsLimit) : Promise.resolve(undefined),
-  ]);
+  const client = createRepoClient(input.repo, config);
+  const [repository, issues, commits] = await fetchRepositoryData(client, owner, repo, {
+    publicOnly: config.publicOnly,
+    issuesLimit: input.includeIssues ? input.issuesLimit : undefined,
+    commitsLimit: input.includeCommits ? input.commitsLimit : undefined,
+  });
 
   return {
     repository,
@@ -159,27 +196,23 @@ async function handleRepoFetch(input: z.infer<typeof RepoFetchToolInputSchema>) 
 
 /**
  * repo-analyze 工具处理器
- * 需要外部注入 AI Provider
  */
-function createRepoAnalyzeHandler(ai: { structuredComplete: (prompt: string, options: any) => Promise<any> }) {
+function createRepoAnalyzeHandler(config: GitHubToolConfig) {
   return async (input: z.infer<typeof RepoAnalyzeToolInputSchema>) => {
+    const client = createRepoClient(input.repo, config);
     const [owner, repoName] = input.repo.split("/");
     const currentDate = new Date().toISOString().split('T')[0]; // 当前日期 YYYY-MM-DD
-
-    // 内部自动调用 GitHub API 获取数据
-    const { GitHubClient } = await import("@devscope/shared");
-    const client = new GitHubClient();
 
     let prompt = `请分析 GitHub 仓库 ${owner}/${repoName} 的健康度。`;
     prompt += `\n\n**当前日期**: ${currentDate}（请在分析时参考此日期判断项目活跃度）`;
 
     try {
       // 获取仓库数据
-      const [repository, issues, commits] = await Promise.all([
-        client.getRepository(owner, repoName),
-        client.getIssues(owner, repoName, 10),
-        client.getCommits(owner, repoName, 10),
-      ]);
+      const [repository, issues, commits] = await fetchRepositoryData(client, owner, repoName, {
+        publicOnly: config.publicOnly,
+        issuesLimit: 10,
+        commitsLimit: 10,
+      });
 
       // 将真实数据添加到 prompt
       prompt += `\n\n## 仓库真实数据（来自 GitHub API）\n`;
@@ -211,7 +244,9 @@ function createRepoAnalyzeHandler(ai: { structuredComplete: (prompt: string, opt
 
       prompt += `\n请基于以上真实数据进行分析。`;
     } catch (error) {
-      // 获取数据失败，给出警告
+      // 受限模式在不可确认可见性或 GitHub 拒绝访问时终止工具，不做无数据分析。
+      if (config.publicOnly || config.allowEnvGitHubFallback === false) throw error;
+      // 保留单用户在获取数据失败时的降级分析。
       const errorMsg = error instanceof Error ? error.message : String(error);
       prompt += `\n\n⚠️ 警告：无法获取该仓库的真实数据（${errorMsg}）。分析结果可能不准确。`;
     }
@@ -231,7 +266,8 @@ function createRepoAnalyzeHandler(ai: { structuredComplete: (prompt: string, opt
 
 **重要**：所有分析内容必须使用中文输出，包括风险因素描述、机会因素描述和总结。`;
 
-    const result = await ai.structuredComplete(prompt, {
+    const { createAI } = await import("./index");
+    const result = await createAI().structuredComplete(prompt, {
       schema: repositoryAnalysisSchema,
       toolName: "repository_analysis",
       toolDescription: "生成 GitHub 仓库健康度分析报告",
@@ -425,34 +461,32 @@ export class DevScopeAgent {
     console.log(`[DevScopeAgent] Initialized with provider: ${this.providerType}, model: ${this.model}`);
 
     // 注册内置工具
-    this.registerBuiltInTools();
+    this.registerBuiltInTools({
+      githubToken: config.githubToken,
+      allowEnvGitHubFallback: config.allowEnvGitHubFallback,
+      allowedRepos: config.allowedRepos && new Set(config.allowedRepos.map((repo) => repo.toLowerCase())),
+      publicOnly: config.publicOnly,
+    });
   }
 
   /**
    * 注册内置工具
    */
-  private registerBuiltInTools() {
+  private registerBuiltInTools(config: GitHubToolConfig) {
     // repo-fetch
     this.registerTool({
       name: "repo_fetch",
       description: "获取 GitHub 仓库的基础数据，包括 stars、forks、issues、commits 等。返回仓库的详细信息。",
       inputSchema: RepoFetchToolInputSchema,
-      handler: handleRepoFetch,
+      handler: (input: z.infer<typeof RepoFetchToolInputSchema>) => handleRepoFetch(input, config),
     });
 
-    // repo-analyze (需要延迟初始化，因为它依赖 AI)
-    // 这里先注册一个占位符，实际 handler 在运行时动态创建
+    // repo-analyze（通过 GitHub 校验后才初始化分析模型）
     this.registerTool({
       name: "repo_analyze",
       description: "使用 AI 分析 GitHub 仓库的健康度。返回健康度评分、活跃度、风险因素、投资建议等结构化分析结果。工具会自动获取 GitHub 数据进行分析。",
       inputSchema: RepoAnalyzeToolInputSchema,
-      handler: async (input: unknown) => {
-        // 动态创建 handler
-        const { createAI } = await import("./index");
-        const ai = createAI();
-        const handler = createRepoAnalyzeHandler(ai);
-        return handler(input as z.infer<typeof RepoAnalyzeToolInputSchema>);
-      },
+      handler: createRepoAnalyzeHandler(config),
     });
 
     // report-generate

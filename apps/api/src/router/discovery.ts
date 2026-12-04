@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import {
   createGithubDiscoveryJobPayload,
   enqueueRestartableJob,
@@ -6,6 +7,8 @@ import {
   getJobByIdempotencyKey,
   getLatestRepositoryIdentityBackfillJob,
   getLatestGitHubTrendingSnapshot,
+  getLatestSharedGitHubDiscoverySnapshot,
+  recordAuditEvent,
   GITHUB_DISCOVERY_JOB,
   GITHUB_DISCOVERY_JOB_KEY,
   GITHUB_TRENDING_SYNC_JOB,
@@ -17,10 +20,10 @@ import {
   listRadarCandidates,
   repositoryIdentityBackfillJobPayloadSchema,
   repositoryIdentityBackfillJobResultSchema,
+  RepositoryIdentityBackfillVersionUsedError,
 } from "@devscope/db";
-import { router, publicProcedure, authenticatedProcedure } from "../trpc";
-import { getOrCreateCurrentUserId } from "../current-user";
-import { resolveRequestUserId } from "../context";
+import { router, authenticatedProcedure, maintenanceAdminProcedure } from "../trpc";
+import { enforceBetaQuota, resolveRequestUserId, resolveUserGitHubTokenForRequest } from "../context";
 
 const periodSchema = z.enum(["daily", "weekly", "monthly"]);
 
@@ -50,7 +53,7 @@ const repositoryIdentityBackfillStatusSchema = z.object({
 });
 
 export const discoveryRouter = router({
-  startRepositoryIdentityBackfill: publicProcedure
+  startRepositoryIdentityBackfill: maintenanceAdminProcedure
     .input(z.object({
       version: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/).optional(),
     }).default({}))
@@ -61,14 +64,27 @@ export const discoveryRouter = router({
       alreadyRunning: z.boolean(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      const requestedAt = new Date();
+      const userId = await resolveRequestUserId(ctx);
+      const requestedAt = ctx.now?.() ?? new Date();
       const version = input.version
         ?? requestedAt.toISOString().replace(/[-:.]/g, "");
-      const { job, enqueued } = await enqueueRepositoryIdentityBackfillJob(ctx.db, {
-        userId,
-        version,
-        requestedAt,
+      const options = { userId, version, requestedAt };
+      const { job, enqueued } = await (ctx.authMode === "invite-beta"
+        ? ctx.db.transaction(async (tx) => {
+            const result = await enqueueRepositoryIdentityBackfillJob(tx, options);
+            await recordAuditEvent(tx, {
+              actorUserId: userId, actorKind: "admin", action: "admin.backfill.start", outcome: "success",
+              targetType: "job", targetId: String(result.job.id),
+              metadata: { version, enqueued: result.enqueued }, now: requestedAt,
+            });
+            return result;
+          })
+        : enqueueRepositoryIdentityBackfillJob(ctx.db, options)
+      ).catch((error: unknown) => {
+        if (error instanceof RepositoryIdentityBackfillVersionUsedError) {
+          throw new TRPCError({ code: "CONFLICT", message: error.message });
+        }
+        throw error;
       });
       const payload = repositoryIdentityBackfillJobPayloadSchema.parse(job.payload);
       return {
@@ -79,7 +95,7 @@ export const discoveryRouter = router({
       };
     }),
 
-  getRepositoryIdentityBackfillStatus: publicProcedure
+  getRepositoryIdentityBackfillStatus: maintenanceAdminProcedure
     .output(repositoryIdentityBackfillStatusSchema)
     .query(async ({ ctx }) => {
       const job = await getLatestRepositoryIdentityBackfillJob(ctx.db);
@@ -181,15 +197,65 @@ export const discoveryRouter = router({
       }));
     }),
 
-  startRadarSync: publicProcedure
+  getSharedDiscovery: authenticatedProcedure
+    .output(z.object({
+      snapshot: z.object({
+        id: z.number().int(),
+        source: z.string(),
+        snapshotDate: z.string(),
+        query: z.string(),
+        queryFingerprint: z.string(),
+        fetchedAt: z.string(),
+        entryCount: z.number().int(),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+      entries: z.array(z.object({
+        id: z.number().int(),
+        snapshotId: z.number().int(),
+        rank: z.number().int(),
+        githubRepoId: z.string().nullable(),
+        fullName: z.string(),
+        name: z.string(),
+        owner: z.string(),
+        url: z.string(),
+        description: z.string().nullable(),
+        language: z.string().nullable(),
+        stars: z.number().int(),
+        forks: z.number().int(),
+        openIssues: z.number().int(),
+        topics: z.array(z.string()),
+        evidence: z.record(z.unknown()),
+        createdAt: z.string(),
+      })),
+    }).nullable())
+    .query(async ({ ctx }) => {
+      const result = await getLatestSharedGitHubDiscoverySnapshot(ctx.db);
+      if (!result) return null;
+
+      const { snapshot, entries } = result;
+      return {
+        snapshot: {
+          ...snapshot,
+          fetchedAt: snapshot.fetchedAt.toISOString(),
+          createdAt: snapshot.createdAt.toISOString(),
+          updatedAt: snapshot.updatedAt.toISOString(),
+        },
+        entries: entries.map((entry) => ({ ...entry, createdAt: entry.createdAt.toISOString() })),
+      };
+    }),
+
+  startRadarSync: authenticatedProcedure
     .output(z.object({
       status: z.literal("running"),
       startedAt: z.string(),
       alreadyRunning: z.boolean(),
     }))
     .mutation(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      const payload = createGithubDiscoveryJobPayload(new Date());
+      const userId = await resolveRequestUserId(ctx);
+      await resolveUserGitHubTokenForRequest(ctx, userId);
+      await enforceBetaQuota(ctx, "job_enqueue", "discovery.startRadarSync");
+      const payload = createGithubDiscoveryJobPayload(ctx.now?.() ?? new Date());
       const { job, enqueued } = await enqueueRestartableJob(ctx.db, {
         userId,
         type: GITHUB_DISCOVERY_JOB,
@@ -209,14 +275,15 @@ export const discoveryRouter = router({
       };
     }),
 
-  getRadarSyncStatus: publicProcedure
+  getRadarSyncStatus: authenticatedProcedure
     .output(radarSyncStatusSchema)
     .query(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const job = await getJobByIdempotencyKey(
         ctx.db,
         userId,
         GITHUB_DISCOVERY_JOB_KEY,
+        GITHUB_DISCOVERY_JOB,
       );
       if (!job) {
         return {
@@ -240,13 +307,13 @@ export const discoveryRouter = router({
           error: null,
         };
       }
-      if (job.status === "dead" || job.status === "cancelled") {
+      if (job.status === "dead" || job.status === "cancelled" || job.status === "blocked_auth") {
         return {
           status: "failed" as const,
           startedAt,
           finishedAt: job.completedAt?.toISOString() ?? job.updatedAt.toISOString(),
           result: null,
-          error: job.lastError ?? "DevScope 发现榜同步失败",
+          error: job.status === "blocked_auth" ? "GitHub credential required" : job.lastError ?? "DevScope 发现榜同步失败",
         };
       }
 
@@ -259,15 +326,16 @@ export const discoveryRouter = router({
       };
     }),
 
-  startTrendingSync: publicProcedure
+  startTrendingSync: authenticatedProcedure
     .output(z.object({
       status: z.literal("running"),
       startedAt: z.string(),
       alreadyRunning: z.boolean(),
     }))
     .mutation(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
-      const requestedAt = new Date();
+      const userId = await resolveRequestUserId(ctx);
+      await enforceBetaQuota(ctx, "job_enqueue", "discovery.startTrendingSync");
+      const requestedAt = ctx.now?.() ?? new Date();
       const { job, enqueued } = await enqueueRestartableJob(ctx.db, {
         userId,
         type: GITHUB_TRENDING_SYNC_JOB,
@@ -289,14 +357,15 @@ export const discoveryRouter = router({
       };
     }),
 
-  getTrendingSyncStatus: publicProcedure
+  getTrendingSyncStatus: authenticatedProcedure
     .output(trendingSyncStatusSchema)
     .query(async ({ ctx }) => {
-      const userId = await getOrCreateCurrentUserId(ctx.db);
+      const userId = await resolveRequestUserId(ctx);
       const job = await getJobByIdempotencyKey(
         ctx.db,
         userId,
         GITHUB_TRENDING_SYNC_JOB_KEY,
+        GITHUB_TRENDING_SYNC_JOB,
       );
       if (!job) {
         return {

@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { GitHubCredentialRequiredError, PrivateRepositoryNotAllowedError } from "./github";
 import { DataCollectionPipeline, createPipeline } from "./pipeline";
 
 // ============================================================================
@@ -84,6 +85,7 @@ const {
   mockNormalizeGitHubReleaseId,
   mockEmbedBatch,
   mockChunkMultiple,
+  mockCollectorAuth,
   mockCollectRepository,
   mockGetReleases,
 } = vi.hoisted(() => ({
@@ -95,6 +97,7 @@ const {
   mockNormalizeGitHubReleaseId: vi.fn(),
   mockEmbedBatch: vi.fn(),
   mockChunkMultiple: vi.fn(),
+  mockCollectorAuth: vi.fn(),
   mockCollectRepository: vi.fn(),
   mockGetReleases: vi.fn(),
 }));
@@ -104,14 +107,22 @@ vi.mock("drizzle-orm", () => ({
 }));
 
 // Mock GitHubCollector
-vi.mock("./github", () => ({
-  GitHubCollector: class MockGitHubCollector {
-    constructor() {}
-    collectRepository = mockCollectRepository;
-    getReleases = mockGetReleases;
-  },
-  parseRepoFullName: vi.fn().mockReturnValue({ owner: "test", repo: "repo" }),
-}));
+vi.mock("./github", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./github")>();
+  return {
+    ...actual,
+    GitHubCollector: class MockGitHubCollector {
+      constructor(token?: string, options?: { allowEnvFallback?: boolean }) {
+        mockCollectorAuth(token, options);
+        // 保留真实凭据校验，采集与 release 请求由测试提供结果。
+        actual.createGitHubCollector(token, options);
+      }
+      collectRepository = mockCollectRepository;
+      getReleases = mockGetReleases;
+    },
+    parseRepoFullName: vi.fn().mockReturnValue({ owner: "test", repo: "repo" }),
+  };
+});
 
 // Mock AI services
 vi.mock("@devscope/ai", () => ({
@@ -230,6 +241,7 @@ describe("DataCollectionPipeline", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   // ========================================================================
@@ -259,7 +271,47 @@ describe("DataCollectionPipeline", () => {
         includeCommits: true,
         issuesLimit: 10,
         commitsLimit: 5,
+        publicOnly: false,
       });
+    });
+
+    it("严格采集仅使用显式 token 并启用公开仓库检查", async () => {
+      vi.stubEnv("GITHUB_TOKEN", "server-token");
+      const fetch = vi.mocked(globalThis.fetch);
+      const strict = new DataCollectionPipeline(mockDb as any, {
+        githubToken: "  user-token  ",
+        allowEnvFallback: false,
+        publicOnly: true,
+        includeHackernews: false,
+        skipEmbeddings: true,
+      });
+      await expect(strict.run({ repo: "test/repo" })).resolves.toMatchObject({ status: "completed" });
+      expect(mockCollectorAuth).toHaveBeenLastCalledWith("user-token", { allowEnvFallback: false });
+      expect(mockCollectRepository).toHaveBeenCalledWith("test", "repo", expect.objectContaining({ publicOnly: true }));
+      expect(mockGetReleases).toHaveBeenCalledWith("test", "repo", 10, { publicOnly: true });
+      const sbomRequest = fetch.mock.calls.find(([url]) => String(url).endsWith("/dependency-graph/sbom"));
+      expect(new Headers(sbomRequest?.[1]?.headers).get("authorization")).toBe("Bearer user-token");
+    });
+
+    it("运行级关闭 fallback 时不会把已读取的环境 token 传给采集器", async () => {
+      vi.stubEnv("GITHUB_TOKEN", "server-token");
+      const legacy = new DataCollectionPipeline(mockDb as any, { includeHackernews: false });
+      await expect(legacy.run({ repo: "test/repo", config: { allowEnvFallback: false, publicOnly: true } }))
+        .resolves.toMatchObject({
+          status: "failed", error: new GitHubCredentialRequiredError().message, errorCode: "GITHUB_CREDENTIAL_REQUIRED",
+        });
+      expect(mockCollectorAuth).toHaveBeenLastCalledWith("", { allowEnvFallback: false });
+      expect(mockCollectRepository).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(() => new DataCollectionPipeline(mockDb as any, { allowEnvFallback: false }))
+        .toThrow(GitHubCredentialRequiredError);
+    });
+
+    it("报告私有仓库拒绝的稳定错误码", async () => {
+      mockCollectRepository.mockRejectedValueOnce(new PrivateRepositoryNotAllowedError());
+      await expect(pipeline.run({ repo: "test/repo", config: { publicOnly: true } }))
+        .resolves.toMatchObject({ status: "failed", errorCode: "PRIVATE_REPOSITORY_NOT_ALLOWED" });
+      expect(mockCommitRepositoryCollectionSnapshot).not.toHaveBeenCalled();
     });
 
     it("应该正确保存仓库信息到数据库", async () => {
@@ -1010,5 +1062,55 @@ describe("DataCollectionPipeline", () => {
 
       expect(pipeline).toBeInstanceOf(DataCollectionPipeline);
     });
+  });
+});
+
+
+describe("GitHubCollector 的公开仓库检查", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["collectRepository", "getRepositoryStats"] as const)("%s 在确认仓库私有后停止外呼", async (method) => {
+    const { createGitHubCollector, PrivateRepositoryNotAllowedError } =
+      await vi.importActual<typeof import("./github")>("./github");
+    const fetch = vi.fn(async () => Response.json({
+      id: 123,
+      full_name: "test/repo",
+      name: "repo",
+      owner: { login: "test" },
+      private: true,
+      html_url: "https://github.com/test/repo",
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const collector = createGitHubCollector("fixture-token", { allowEnvFallback: false });
+
+    await expect(collector[method]("test", "repo", { publicOnly: true })).rejects.toThrow(PrivateRepositoryNotAllowedError);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith("https://api.github.com/repos/test/repo", expect.anything());
+  });
+
+  it("读取足够的分页以达到过滤后的公开仓库数量", async () => {
+    const { createGitHubCollector } = await vi.importActual<typeof import("./github")>("./github");
+    const repo = (id: number, isPrivate: boolean) => ({
+      id,
+      private: isPrivate,
+      name: `repo-${id}`,
+      full_name: `test/repo-${id}`,
+      owner: { login: "test" },
+    });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json([
+        ...Array.from({ length: 99 }, (_, i) => ({ repo: repo(i + 1, true) })),
+        { repo: repo(100, false) },
+      ]))
+      .mockResolvedValueOnce(Response.json([repo(101, true), repo(102, false)]));
+    vi.stubGlobal("fetch", fetch);
+    const collector = createGitHubCollector("fixture-token", { allowEnvFallback: false });
+
+    const repositories = await collector.getFollowing(undefined, 2, { publicOnly: true });
+    expect(repositories.map(({ fullName, isPrivate }) => ({ fullName, isPrivate }))).toEqual([
+      { fullName: "test/repo-100", isPrivate: false },
+      { fullName: "test/repo-102", isPrivate: false },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

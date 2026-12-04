@@ -36,7 +36,12 @@ export const jobStatusEnum = pgEnum("job_status", [
   "retry_wait",
   "dead",
   "cancelled",
+  "blocked_auth",
 ]);
+
+export const jobPrincipalKindEnum = pgEnum("job_principal_kind", ["user", "system"]);
+
+export const jobSourceEnum = pgEnum("job_source", ["manual", "scheduled", "maintenance"]);
 
 /**
  * 技术雷达候选状态枚举
@@ -234,6 +239,28 @@ export const oauthStates = pgTable("oauth_states", {
   expiresAtIdx: index("oauth_states_expires_at_idx").on(table.expiresAt),
 }));
 
+export const githubCredentials = pgTable("github_credentials", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  providerSubject: text("provider_subject").notNull(),
+  encryptedAccessToken: text("encrypted_access_token").notNull(),
+  grantedScopes: text("granted_scopes").default("").notNull(),
+  expiresAt: timestamp("expires_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => ({
+  userIdUnique: uniqueIndex("github_credentials_user_id_unique").on(table.userId),
+  revokedAtIdx: index("github_credentials_revoked_at_idx").on(table.revokedAt),
+  tokenNonempty: check(
+    "github_credentials_token_nonempty",
+    sql`length(btrim(${table.encryptedAccessToken})) > 0`,
+  ),
+}));
+
+export type GitHubCredential = typeof githubCredentials.$inferSelect;
+export type NewGitHubCredential = typeof githubCredentials.$inferInsert;
+
 /**
  * 持久任务表
  * @description 为独立 Worker 提供幂等入队、租约、重试和失败归档能力
@@ -241,13 +268,14 @@ export const oauthStates = pgTable("oauth_states", {
 export const jobs = pgTable("jobs", {
   /** 任务唯一标识 */
   id: serial("id").primaryKey(),
-  /** 所属用户 ID；所有用户级任务必须显式隔离 */
-  userId: integer("user_id")
-    .references(() => users.id)
-    .notNull(),
+  /** 所属用户 ID，系统任务没有用户所有者。 */
+  ownerUserId: integer("owner_user_id").references(() => users.id),
+  principalKind: jobPrincipalKindEnum("principal_kind").notNull(),
+  principalKey: text("principal_key").notNull(),
+  source: jobSourceEnum("source").default("manual").notNull(),
   /** 任务类型，例如 radar.discover.github */
   type: text("type").notNull(),
-  /** 同一用户内的幂等键 */
+  /** 同一主体和任务类型内的幂等键 */
   idempotencyKey: text("idempotency_key").notNull(),
   /** 任务载荷 */
   payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
@@ -280,13 +308,25 @@ export const jobs = pgTable("jobs", {
   /** 最后更新时间 */
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => ({
-  uniqueUserIdempotencyKey: uniqueIndex("jobs_user_idempotency_key_unique").on(
-    table.userId,
-    table.idempotencyKey
+  principalOwnerConsistency: check(
+    "jobs_principal_owner_consistency",
+    sql`(
+      (${table.principalKind} = 'user' AND ${table.ownerUserId} IS NOT NULL
+        AND ${table.principalKey} = ('user:' || ${table.ownerUserId}::text))
+      OR
+      (${table.principalKind} = 'system' AND ${table.ownerUserId} IS NULL
+        AND ${table.principalKey} LIKE 'system:%' AND length(${table.principalKey}) > 7)
+    )`,
+  ),
+  principalTypeIdempotencyKeyUnique: uniqueIndex("jobs_principal_type_idempotency_key_unique").on(
+    table.principalKey,
+    table.type,
+    table.idempotencyKey,
   ),
   claimIdx: index("jobs_claim_idx").on(table.status, table.availableAt, table.priority),
   leaseExpiresAtIdx: index("jobs_lease_expires_at_idx").on(table.leaseExpiresAt),
-  userTypeIdx: index("jobs_user_type_idx").on(table.userId, table.type),
+  ownerUserTypeIdx: index("jobs_owner_user_type_idx").on(table.ownerUserId, table.type),
+  principalTypeIdx: index("jobs_principal_type_idx").on(table.principalKey, table.type),
   activeRepositoryIdentityBackfillUnique: uniqueIndex(
     "jobs_repository_identity_backfill_active_unique"
   )
@@ -770,6 +810,8 @@ export type Job = typeof jobs.$inferSelect;
  * 新持久任务类型
  */
 export type NewJob = typeof jobs.$inferInsert;
+export type JobPrincipalKind = typeof jobPrincipalKindEnum.enumValues[number];
+export type JobSource = typeof jobSourceEnum.enumValues[number];
 
 /**
  * 技术雷达候选数据类型
@@ -1326,3 +1368,4 @@ export type ExternalResourceGroupMember = typeof externalResourceGroupMembers.$i
 export type NewExternalResourceGroupMember = typeof externalResourceGroupMembers.$inferInsert;
 
 export * from "./trending";
+export * from "./discovery";

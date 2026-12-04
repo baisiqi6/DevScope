@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Db } from "./index";
+import { githubDiscoveryEntries, githubDiscoverySnapshots } from "./schema";
 import {
+  computeDiscoveryQueryFingerprint,
   getRadarInterestProfile,
   listRadarCandidates,
+  saveSharedGitHubDiscoverySnapshot,
   upsertRadarCandidate,
 } from "./radar";
 
@@ -156,5 +160,52 @@ describe("技术雷达候选池", () => {
       languages: { typescript: 3, rust: 1 },
     });
     expect(where).toHaveBeenCalled();
+  });
+});
+
+const entry = { rank: 1, fullName: "owner/repo", owner: "owner", name: "repo", url: "https://github.com/owner/repo" };
+const input = {
+  source: "github_search",
+  snapshotDate: "2026-12-04",
+  query: "stars:>=10",
+  fetchedAt: new Date("2026-12-04T12:00:00Z"),
+};
+
+describe("shared discovery snapshots", () => {
+  it("fingerprints the query as SHA-256 hex", () => {
+    expect(computeDiscoveryQueryFingerprint("abc"))
+      .toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  });
+
+  it.each([{ entries: [] }, { entries: [{ ...entry, rank: 2 }] }])("rejects invalid entries before replacing a snapshot", async ({ entries }) => {
+    const transaction = vi.fn();
+    await expect(saveSharedGitHubDiscoverySnapshot({ transaction } as unknown as Db, { ...input, entries }))
+      .rejects.toThrow();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("replaces entries in one transaction and keeps the first occurrence of a repository", async () => {
+    const next = { ...entry, rank: 3, fullName: "owner/next", name: "next" };
+    const entries = [{ ...entry, snapshotId: 1 }, { ...next, rank: 2, snapshotId: 1 }];
+    const snapshot = { id: 1, entryCount: 2 };
+    const snapshotValues = vi.fn(() => ({
+      onConflictDoUpdate: vi.fn(() => ({ returning: async () => [snapshot] })),
+    }));
+    const entryValues = vi.fn(() => ({ returning: async () => entries }));
+    const tx = {
+      insert: vi.fn().mockReturnValueOnce({ values: snapshotValues }).mockReturnValueOnce({ values: entryValues }),
+      delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue([]) })),
+    };
+    const db = { transaction: async (work: (store: typeof tx) => Promise<unknown>) => work(tx) };
+
+    await expect(saveSharedGitHubDiscoverySnapshot(db as unknown as Db, {
+      ...input,
+      entries: [entry, { ...entry, rank: 2, fullName: "Owner/Repo" }, next],
+    })).resolves.toEqual({ snapshot, entries });
+    expect(tx.insert.mock.calls).toEqual([[githubDiscoverySnapshots], [githubDiscoveryEntries]]);
+    expect(tx.delete).toHaveBeenCalledWith(githubDiscoveryEntries);
+    expect(tx.delete.mock.invocationCallOrder[0]).toBeLessThan(entryValues.mock.invocationCallOrder[0]);
+    expect(snapshotValues).toHaveBeenCalledWith(expect.objectContaining({ entryCount: 2 }));
+    expect(entryValues).toHaveBeenCalledWith(entries);
   });
 });

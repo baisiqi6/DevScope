@@ -7,15 +7,23 @@
 import { and, asc, desc, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./index";
-import { jobs, type Job } from "./schema";
+import { jobs, type Job, type JobSource } from "./schema";
 import { GraphLeaseLostError } from "./deps-cache";
 
 export const HEALTH_ANALYSIS_JOB = "analysis.health";
 export const GRAPH_REBUILD_JOB = "graph.rebuild";
 export const GITHUB_DISCOVERY_JOB = "radar.discover.github";
 export const GITHUB_TRENDING_SYNC_JOB = "trending.sync.github";
+export const GITHUB_DISCOVERY_SCHEDULED_JOB = "radar.discover.github.scheduled";
+export const GITHUB_TRENDING_SCHEDULED_JOB = "trending.sync.github.scheduled";
+export const SYSTEM_SCHEDULER_PRINCIPAL_KEY = "system:scheduler";
+export const SYSTEM_MAINTENANCE_PRINCIPAL_KEY = "system:maintenance";
 export const REPOSITORY_IDENTITY_BACKFILL_JOB = "repository.identity.backfill";
 export const EXTERNAL_RESOURCE_CONTENT_JOB = "external-resource.content";
+
+export function userJobPrincipalKey(userId: number): string {
+  return `user:${userId}`;
+}
 
 export const healthAnalysisJobPayloadSchema = z.object({
   executionId: z.string().uuid(),
@@ -125,15 +133,40 @@ export const repositoryIdentityBackfillJobResultSchema = z.object({
 
 type JobStore = Pick<Db, "insert" | "update" | "select">;
 
-export interface EnqueueJobInput {
-  userId: number;
+type JobPrincipalInput =
+  | { userId: number; principalKind?: "user"; source?: JobSource }
+  | { principalKind: "system"; principalKey: string; ownerUserId?: null; source?: JobSource };
+
+export type EnqueueJobInput = JobPrincipalInput & {
   type: string;
   idempotencyKey: string;
   payload?: Record<string, unknown>;
   priority?: number;
   maxAttempts?: number;
   availableAt?: Date;
+};
+
+function resolveJobPrincipal(input: JobPrincipalInput): Pick<Job, "ownerUserId" | "principalKind" | "principalKey" | "source"> {
+  if (input.principalKind === "system") {
+    if (!input.principalKey.startsWith("system:") || !input.principalKey.slice("system:".length).trim()) {
+      throw new Error("系统任务主体键必须使用 system: 前缀并包含主体名称");
+    }
+    return {
+      ownerUserId: null,
+      principalKind: "system",
+      principalKey: input.principalKey,
+      source: input.source ?? "scheduled",
+    };
+  }
+  return {
+    ownerUserId: input.userId,
+    principalKind: "user",
+    principalKey: userJobPrincipalKey(input.userId),
+    source: input.source ?? "manual",
+  };
 }
+
+const jobIdempotencyTarget = [jobs.principalKey, jobs.type, jobs.idempotencyKey];
 
 export interface ClaimJobOptions {
   workerId: string;
@@ -153,7 +186,7 @@ export interface EnqueueRestartableJobResult {
 }
 
 export interface EnqueueRepositoryIdentityBackfillInput {
-  userId: number;
+  userId?: number;
   version: string;
   requestedAt?: Date;
 }
@@ -172,13 +205,30 @@ export async function enqueueRepositoryIdentityBackfillJob(
     version: input.version,
   });
   const idempotencyKey = `repository:identity:backfill:${payload.version}`;
+  const activeStatuses: Job["status"][] = ["queued", "running", "retry_wait"];
+  // 0019 保留历史回填任务的用户主体，迁移前已用过的版本也不能重新执行。
+  const [legacyVersion] = await db.select().from(jobs).where(and(
+    eq(jobs.principalKind, "user"),
+    eq(jobs.type, REPOSITORY_IDENTITY_BACKFILL_JOB),
+    eq(jobs.idempotencyKey, idempotencyKey),
+  )).orderBy(desc(jobs.createdAt)).limit(1);
+  if (legacyVersion) {
+    if (activeStatuses.includes(legacyVersion.status)) {
+      return { job: legacyVersion, enqueued: false };
+    }
+    throw new RepositoryIdentityBackfillVersionUsedError(payload.version, legacyVersion.status);
+  }
+
   const [created] = await db
     .insert(jobs)
     .values({
-      userId: input.userId,
+      ownerUserId: null,
+      principalKind: "system",
+      principalKey: SYSTEM_MAINTENANCE_PRINCIPAL_KEY,
+      source: "maintenance",
       type: REPOSITORY_IDENTITY_BACKFILL_JOB,
       idempotencyKey,
-      payload,
+      payload: input.userId === undefined ? payload : { ...payload, requestedByUserId: input.userId },
       maxAttempts: 3,
       availableAt: requestedAt,
     })
@@ -194,7 +244,7 @@ export async function enqueueRepositoryIdentityBackfillJob(
     .from(jobs)
     .where(and(
       eq(jobs.type, REPOSITORY_IDENTITY_BACKFILL_JOB),
-      inArray(jobs.status, ["queued", "running", "retry_wait"]),
+      inArray(jobs.status, activeStatuses),
     ))
     .orderBy(desc(jobs.createdAt))
     .limit(1);
@@ -202,14 +252,9 @@ export async function enqueueRepositoryIdentityBackfillJob(
     return { job: active, enqueued: false };
   }
 
-  const [existingVersion] = await db
-    .select()
-    .from(jobs)
-    .where(and(
-      eq(jobs.userId, input.userId),
-      eq(jobs.idempotencyKey, idempotencyKey),
-    ))
-    .limit(1);
+  const existingVersion = await getJobByPrincipalKey(
+    db, SYSTEM_MAINTENANCE_PRINCIPAL_KEY, REPOSITORY_IDENTITY_BACKFILL_JOB, idempotencyKey,
+  );
   if (existingVersion) {
     throw new RepositoryIdentityBackfillVersionUsedError(
       payload.version,
@@ -231,11 +276,12 @@ export class RepositoryIdentityBackfillVersionUsedError extends Error {
   }
 }
 
-export async function enqueueJob(db: Db, input: EnqueueJobInput): Promise<Job> {
+export async function enqueueJob(db: JobStore, input: EnqueueJobInput): Promise<Job> {
+  const principal = resolveJobPrincipal(input);
   const [created] = await db
     .insert(jobs)
     .values({
-      userId: input.userId,
+      ...principal,
       type: input.type,
       idempotencyKey: input.idempotencyKey,
       payload: input.payload ?? {},
@@ -244,7 +290,7 @@ export async function enqueueJob(db: Db, input: EnqueueJobInput): Promise<Job> {
       availableAt: input.availableAt ?? new Date(),
     })
     .onConflictDoNothing({
-      target: [jobs.userId, jobs.idempotencyKey],
+      target: jobIdempotencyTarget,
     })
     .returning();
 
@@ -252,16 +298,7 @@ export async function enqueueJob(db: Db, input: EnqueueJobInput): Promise<Job> {
     return created;
   }
 
-  const [existing] = await db
-    .select()
-    .from(jobs)
-    .where(
-      and(
-        eq(jobs.userId, input.userId),
-        eq(jobs.idempotencyKey, input.idempotencyKey)
-      )
-    )
-    .limit(1);
+  const existing = await getJobByPrincipalKey(db, principal.principalKey, input.type, input.idempotencyKey);
 
   if (!existing) {
     throw new Error("幂等任务已存在但无法读取");
@@ -279,8 +316,9 @@ export async function enqueueRestartableJob(
   input: EnqueueJobInput
 ): Promise<EnqueueRestartableJobResult> {
   const now = new Date();
+  const principal = resolveJobPrincipal(input);
   const values = {
-    userId: input.userId,
+    ...principal,
     type: input.type,
     idempotencyKey: input.idempotencyKey,
     payload: input.payload ?? {},
@@ -291,7 +329,7 @@ export async function enqueueRestartableJob(
   const [created] = await db
     .insert(jobs)
     .values(values)
-    .onConflictDoNothing({ target: [jobs.userId, jobs.idempotencyKey] })
+    .onConflictDoNothing({ target: jobIdempotencyTarget })
     .returning();
 
   if (created) {
@@ -314,9 +352,10 @@ export async function enqueueRestartableJob(
     })
     .where(
       and(
-        eq(jobs.userId, input.userId),
+        eq(jobs.principalKey, principal.principalKey),
+        eq(jobs.type, input.type),
         eq(jobs.idempotencyKey, input.idempotencyKey),
-        inArray(jobs.status, ["succeeded", "dead", "cancelled"])
+        inArray(jobs.status, ["succeeded", "dead", "cancelled", "blocked_auth"])
       )
     )
     .returning();
@@ -325,16 +364,7 @@ export async function enqueueRestartableJob(
     return { job: restarted, enqueued: true };
   }
 
-  const [existing] = await db
-    .select()
-    .from(jobs)
-    .where(
-      and(
-        eq(jobs.userId, input.userId),
-        eq(jobs.idempotencyKey, input.idempotencyKey)
-      )
-    )
-    .limit(1);
+  const existing = await getJobByPrincipalKey(db, principal.principalKey, input.type, input.idempotencyKey);
 
   if (!existing) {
     throw new Error("幂等任务冲突后无法读取");
@@ -346,15 +376,35 @@ export async function enqueueRestartableJob(
 export async function getJobByIdempotencyKey(
   db: JobStore,
   userId: number,
-  idempotencyKey: string
+  idempotencyKey: string,
+  type?: string,
+): Promise<Job | null> {
+  return findJobByIdempotencyKey(db, userJobPrincipalKey(userId), idempotencyKey, type);
+}
+
+export async function getJobByPrincipalKey(
+  db: Pick<Db, "select">,
+  principalKey: string,
+  type: string,
+  idempotencyKey: string,
+): Promise<Job | null> {
+  return findJobByIdempotencyKey(db, principalKey, idempotencyKey, type);
+}
+
+async function findJobByIdempotencyKey(
+  db: Pick<Db, "select">,
+  principalKey: string,
+  idempotencyKey: string,
+  type?: string,
 ): Promise<Job | null> {
   const [job] = await db
     .select()
     .from(jobs)
     .where(
       and(
-        eq(jobs.userId, userId),
-        eq(jobs.idempotencyKey, idempotencyKey)
+        eq(jobs.principalKey, principalKey),
+        type === undefined ? undefined : eq(jobs.type, type),
+        eq(jobs.idempotencyKey, idempotencyKey),
       )
     )
     .limit(1);
@@ -459,6 +509,76 @@ export async function completeJob(
   }
 
   return completed;
+}
+
+export async function blockJobForAuth(
+  db: Pick<Db, "update">,
+  jobId: number,
+  workerId: string,
+  reason: string,
+  now = new Date(),
+): Promise<Job> {
+  return finishRunningJob(db, jobId, workerId, "blocked_auth", reason, now);
+}
+
+export async function cancelRunningJob(
+  db: Pick<Db, "update">,
+  jobId: number,
+  workerId: string,
+  reason: string,
+  now = new Date(),
+): Promise<Job> {
+  return finishRunningJob(db, jobId, workerId, "cancelled", reason, now);
+}
+
+async function finishRunningJob(
+  db: Pick<Db, "update">,
+  jobId: number,
+  workerId: string,
+  status: "blocked_auth" | "cancelled",
+  reason: string,
+  now: Date,
+): Promise<Job> {
+  const [job] = await db.update(jobs).set({
+    status,
+    leaseOwner: null,
+    leaseExpiresAt: null,
+    lastError: reason,
+    completedAt: now,
+    updatedAt: now,
+  }).where(and(
+    eq(jobs.id, jobId),
+    eq(jobs.status, "running"),
+    eq(jobs.leaseOwner, workerId),
+    gte(jobs.leaseExpiresAt, now),
+  )).returning();
+
+  if (!job) {
+    throw new GraphLeaseLostError(`任务 ${jobId} 已失去租约，不能标记为 ${status}`);
+  }
+  return job;
+}
+
+export async function cancelUserPendingJobs(
+  db: Pick<Db, "update">,
+  userId: number,
+  reason: string,
+  now = new Date(),
+): Promise<number> {
+  const cancelled = await db.update(jobs).set({
+    status: "cancelled",
+    leaseOwner: null,
+    leaseExpiresAt: null,
+    lastError: reason,
+    completedAt: now,
+    updatedAt: now,
+  }).where(and(
+    eq(jobs.ownerUserId, userId),
+    eq(jobs.principalKind, "user"),
+    inArray(jobs.status, ["queued", "retry_wait"]),
+  )).returning({ id: jobs.id });
+
+  return cancelled.length;
 }
 
 /** 为仍由当前 Worker 持有的运行中任务延长租约。 */
