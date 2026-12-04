@@ -10,6 +10,8 @@
 import { useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { BarChart3, Download, RefreshCw, Star } from 'lucide-react';
+import { useAuth } from '@/components/auth-provider';
+import { formatTrpcAuthErrorMessage } from '@/lib/auth';
 import { trpc } from '@/lib/trpc';
 import { Button } from './ui/button';
 import {
@@ -24,6 +26,11 @@ interface FollowingListProps {
 
 export function FollowingList({ onSelectRepo }: FollowingListProps) {
   const router = useRouter();
+  const { mode } = useAuth();
+  const utils = trpc.useUtils();
+  const syncFollowing = trpc.syncFollowing.useMutation({
+    onSuccess: () => utils.getRepositories.invalidate(),
+  });
   const [limit, setLimit] = useState(30);
   const [sortBy, setSortBy] = useState<FollowingSortBy>('followedAt');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
@@ -101,6 +108,16 @@ export function FollowingList({ onSelectRepo }: FollowingListProps) {
             <RefreshCw />
             刷新
           </Button>
+          {mode === 'invite-beta' && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={syncFollowing.isPending}
+              onClick={() => syncFollowing.mutate({ limit })}
+            >
+              {syncFollowing.isPending ? '同步中…' : '同步关注时间'}
+            </Button>
+          )}
           {following && following.length >= limit && (
             <Button size="sm" variant="outline" onClick={() => setLimit(Math.min(limit + 30, 100))}>
               加载更多
@@ -109,6 +126,16 @@ export function FollowingList({ onSelectRepo }: FollowingListProps) {
         </div>
       </div>
       <div className="mt-5">
+        {syncFollowing.data && (
+          <p role="status" className="mb-3 text-sm text-muted-foreground">
+            已同步 {syncFollowing.data.synced} 个已采集仓库的关注时间。
+          </p>
+        )}
+        {syncFollowing.error && (
+          <p role="alert" className="mb-3 text-sm text-destructive">
+            同步关注时间失败。{formatTrpcAuthErrorMessage(syncFollowing.error.data?.code, syncFollowing.error.message)}
+          </p>
+        )}
         {isLoading && (
           <div aria-busy="true" className="space-y-2" aria-label="正在加载关注列表">
             {[0, 1, 2].map((item) => (

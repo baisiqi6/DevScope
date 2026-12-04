@@ -214,7 +214,7 @@ export function HealthReportView({ reportId, executionId }: HealthReportViewProp
     async function loadReport() {
       try {
         const idToUse = executionId || reportId;
-        const response = await fetch(`/api/reports/${idToUse}`);
+        const response = await fetch(`/api/reports/${idToUse}`, { credentials: "include" });
         if (!response.ok) {
           throw new Error("Failed to load report");
         }

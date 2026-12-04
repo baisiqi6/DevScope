@@ -8,7 +8,10 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { isTRPCClientError } from "@trpc/client";
 import { httpBatchLink, loggerLink } from "@trpc/react-query";
+import { AuthProvider } from "@/components/auth-provider";
+import { buildClientWriteHeaders } from "@/lib/auth";
 import { trpc } from "@/lib/trpc";
 import { useState } from "react";
 
@@ -25,6 +28,11 @@ export function TRPCProvider({
       queries: {
         staleTime: 60 * 1000, // 1 minute
         refetchOnWindowFocus: false,
+        retry(failureCount, error) {
+          const code = isTRPCClientError(error) ? error.data?.code : undefined;
+          if (code === "UNAUTHORIZED" || code === "FORBIDDEN" || code === "PRECONDITION_FAILED") return false;
+          return failureCount < 3;
+        },
       },
     },
   }));
@@ -32,13 +40,21 @@ export function TRPCProvider({
   const [trpcClient] = useState(() =>
     trpc.createClient({
       links: [
-        // 添加调试日志链接，在浏览器控制台显示请求详情
+        // Never log responses with one-time credentials.
         loggerLink({
-          enabled: () => process.env.NODE_ENV === "development",
+          enabled: (operation) => process.env.NODE_ENV === "development" &&
+            "path" in operation && typeof operation.path === "string" &&
+            !operation.path.startsWith("personalAccessToken.") && !operation.path.startsWith("invite."),
         }),
         httpBatchLink({
           // 使用相对路径，通过 Next.js 代理转发到后端
           url: "/api/trpc",
+          fetch(url, options) {
+            return fetch(url, { ...options, credentials: "include" });
+          },
+          headers() {
+            return buildClientWriteHeaders();
+          },
         }),
       ],
     })
@@ -47,7 +63,7 @@ export function TRPCProvider({
   return (
     <trpc.Provider client={trpcClient} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>
-        {children}
+        <AuthProvider>{children}</AuthProvider>
       </QueryClientProvider>
     </trpc.Provider>
   );

@@ -13,6 +13,7 @@ import { buildApiApp } from "./app";
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { startScheduler } from "./scheduler";
+import { resolveApiAppOptions } from "./startup-config";
 import {
   assertStorageModeStartupConsistency,
   assertTechnologyStackStorageModeSupported,
@@ -43,9 +44,10 @@ assertTechnologyStackStorageModeSupported(
  * @description 监听指定端口，启动 API 服务
  */
 const start = async () => {
-  const db = createDb();
-  const fastify = buildApiApp({ mode: "single-user", db });
   try {
+    const db = createDb();
+    const appOptions = resolveApiAppOptions(process.env, db);
+    const fastify = buildApiApp(appOptions);
     await fastify.ready();
 
     // 检查环境变量配置
@@ -78,6 +80,7 @@ const start = async () => {
     }
 
     console.log("🔧 环境变量检查:");
+    console.log(`  API_AUTH_MODE: ${appOptions.mode}`);
     console.log(`  GITHUB_TOKEN: ${hasGitHubToken ? "✅ 已配置" : "❌ 未配置"}`);
     console.log(`  DATABASE_URL: ${hasDbUrl ? "✅ 已配置" : "❌ 未配置"}`);
     console.log(`  AI_API_KEY: ${hasAnalysisKey ? "✅ 已配置" : "❌ 未配置"}`);
@@ -115,12 +118,13 @@ const start = async () => {
 
     // 启动定时调度器（通过环境变量控制）
     if (process.env.ENABLE_SCHEDULER === "true") {
-      startScheduler();
+      startScheduler({ authMode: appOptions.mode });
     } else {
       console.log("[Scheduler] ⏭️ 调度器未启用 (设置 ENABLE_SCHEDULER=true 启用)");
     }
   } catch (err) {
-    fastify.log.error(err);
+    console.error("[Startup] API 启动失败:", err);
+    await closeDb().catch((error) => console.error("[Startup] 关闭数据库连接池失败:", error));
     process.exit(1);
   }
 };
