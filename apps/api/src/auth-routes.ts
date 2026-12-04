@@ -4,6 +4,9 @@ import {
   completeGitHubOAuthLogin,
   consumeOAuthState,
   createOAuthState,
+  extractPersonalAccessTokenPrefix,
+  recordAuditEvent,
+  resolveActivePersonalAccessToken,
   resolveActiveSession,
   revokeSessionByToken,
   verifySecretTokenHash,
@@ -11,7 +14,7 @@ import {
 } from "@devscope/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { SessionPrincipal } from "./context";
+import type { PatPrincipal, RotatedSession, SessionPrincipal } from "./context";
 
 export interface GitHubOAuthProvider {
   /** Builds GitHub's authorization URL using code_challenge_method=S256. */
@@ -64,8 +67,31 @@ function readCookie(req: FastifyRequest, name: string): string | undefined {
   return token.length >= 32 && token.length <= 128 && /^[a-z0-9_-]+$/i.test(token) ? token : undefined;
 }
 
-export function hasSessionCookie(req: FastifyRequest): boolean {
+function hasSessionCookie(req: FastifyRequest): boolean {
   return readCookie(req, sessionCookie) !== undefined;
+}
+
+export function hasSessionCookieHeader(req: FastifyRequest): boolean {
+  return /(?:^|;)\s*devscope_session=/.test(req.headers.cookie ?? "");
+}
+
+export function hasAuthorizationHeader(req: FastifyRequest): boolean {
+  return req.headers.authorization !== undefined;
+}
+
+export function hasMixedCredentials(req: FastifyRequest): boolean {
+  return hasSessionCookieHeader(req) && hasAuthorizationHeader(req);
+}
+
+export function readBearerPatToken(req: FastifyRequest): string | undefined {
+  const authorization = req.headers.authorization;
+  return typeof authorization === "string"
+    ? /^Bearer\s+(dsk_[a-z0-9_-]{32,128})$/i.exec(authorization)?.[1]
+    : undefined;
+}
+
+export function hasSupportedCredential(req: FastifyRequest): boolean {
+  return !hasMixedCredentials(req) && (hasSessionCookie(req) || readBearerPatToken(req) !== undefined);
 }
 
 function cookie(name: string, value: string, config: InviteBetaConfig, maxAge: number): string {
@@ -80,12 +106,20 @@ function cookie(name: string, value: string, config: InviteBetaConfig, maxAge: n
   ].join("; ");
 }
 
+export function setSessionCookies(reply: FastifyReply, config: InviteBetaConfig, rotated: RotatedSession) {
+  const maxAge = Math.floor((rotated.expiresAt.getTime() - rotated.now.getTime()) / 1000);
+  reply.header("Set-Cookie", [
+    cookie(sessionCookie, rotated.sessionToken, config, maxAge),
+    cookie(csrfCookie, rotated.csrfToken, config, maxAge),
+  ]);
+}
+
 function scopes(value: string): string[] {
   return [...new Set(value.toLowerCase().split(/[\s,]+/).filter(Boolean))];
 }
 
 /** Resolve cookie identity without extending a session during authorization checks. */
-export async function readRequestSession(req: FastifyRequest, config: InviteBetaConfig) {
+async function readRequestSession(req: FastifyRequest, config: InviteBetaConfig) {
   const sessionToken = readCookie(req, sessionCookie);
   if (!sessionToken) return null;
   const active = await resolveActiveSession(config.db, {
@@ -98,6 +132,7 @@ export async function readRequestSession(req: FastifyRequest, config: InviteBeta
 
   const principal: SessionPrincipal = {
     kind: "user",
+    authMethod: "session",
     userId: active.user.id,
     role: active.user.role,
     name: active.user.name,
@@ -107,12 +142,90 @@ export async function readRequestSession(req: FastifyRequest, config: InviteBeta
   return { principal, sessionToken };
 }
 
-export async function touchRequestSession(config: InviteBetaConfig, sessionToken: string) {
+async function touchRequestSession(config: InviteBetaConfig, sessionToken: string) {
   await resolveActiveSession(config.db, {
     pepper: config.sessionPepper,
     sessionToken,
     now: config.now(),
     touch: true,
+  }).catch(() => undefined);
+}
+
+type ActiveRequestPrincipal =
+  | { ok: true; principal: SessionPrincipal; sessionToken: string }
+  | { ok: true; principal: PatPrincipal; patToken: string };
+
+export async function readRequestPrincipal(
+  req: FastifyRequest,
+  config: InviteBetaConfig,
+): Promise<ActiveRequestPrincipal | { ok: false; status: 401 }> {
+  const unauthorized = { ok: false, status: 401 } as const;
+  if (hasMixedCredentials(req)) return unauthorized;
+
+  const token = readBearerPatToken(req);
+  if (token === undefined) {
+    const active = await readRequestSession(req, config);
+    return active ? { ok: true, ...active } : unauthorized;
+  }
+
+  const now = config.now();
+  const active = await resolveActivePersonalAccessToken(config.db, {
+    pepper: config.sessionPepper, token, now, touch: false,
+  });
+  if (!active) {
+    const tokenPrefix = extractPersonalAccessTokenPrefix(token);
+    await recordAuditEvent(config.db, {
+      actorKind: "anonymous",
+      action: "pat.auth_failed",
+      outcome: "failed",
+      targetType: "pat",
+      targetId: tokenPrefix,
+      metadata: { tokenPrefix, method: req.method, path: req.url.split("?")[0] },
+      now,
+    }).catch(() => undefined);
+    return unauthorized;
+  }
+
+  return {
+    ok: true,
+    principal: {
+      kind: "user",
+      authMethod: "pat",
+      userId: active.user.id,
+      role: active.user.role,
+      name: active.user.name,
+      patId: active.pat.id,
+      patScope: active.pat.scope,
+    },
+    patToken: token,
+  };
+}
+
+export async function touchRequestPrincipal(config: InviteBetaConfig, resolved: ActiveRequestPrincipal) {
+  if ("sessionToken" in resolved) {
+    await touchRequestSession(config, resolved.sessionToken);
+  } else {
+    await resolveActivePersonalAccessToken(config.db, {
+      pepper: config.sessionPepper, token: resolved.patToken, now: config.now(), touch: true,
+    }).catch(() => undefined);
+  }
+}
+
+export async function recordPatScopeDenied(
+  config: InviteBetaConfig,
+  principal: PatPrincipal,
+  req: FastifyRequest,
+  reason: "session_required" | "write_scope_required",
+) {
+  await recordAuditEvent(config.db, {
+    actorUserId: principal.userId,
+    actorKind: principal.role === "admin" ? "admin" : "user",
+    action: "pat.scope_denied",
+    outcome: "denied",
+    targetType: "pat",
+    targetId: String(principal.patId),
+    metadata: { reason, method: req.method, path: req.url.split("?")[0] },
+    now: config.now(),
   }).catch(() => undefined);
 }
 
@@ -137,7 +250,7 @@ function requireMethod(method: "GET" | "POST") {
 export const inviteBetaReadPreflight = [
   requireMethod("GET"),
   async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!hasSessionCookie(req)) {
+    if (!hasSupportedCredential(req)) {
       await reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
     } else if (hasClaimedRequestUserId(req)) {
       await reply.code(403).send({ error: "FORBIDDEN" });
@@ -233,13 +346,8 @@ export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfi
         previousSessionToken: readCookie(req, sessionCookie),
         now: loginAt,
       });
-      const maxAge = Math.floor((session.expiresAt.getTime() - loginAt.getTime()) / 1000);
-      return reply
-        .header("Set-Cookie", [
-          cookie(sessionCookie, sessionToken, config, maxAge),
-          cookie(csrfCookie, csrfToken, config, maxAge),
-        ])
-        .send({ authenticated: true, user: { id: user.id, role: user.role, name: user.name }, csrfToken });
+      setSessionCookies(reply, config, { sessionToken, csrfToken, expiresAt: session.expiresAt, now: loginAt });
+      return reply.send({ authenticated: true, user: { id: user.id, role: user.role, name: user.name }, csrfToken });
     } catch (error) {
       if (completingLogin && error instanceof AuthStoreError &&
           (error.code.startsWith("INVITE_") || error.code === "ACCOUNT_INACTIVE")) {
@@ -250,16 +358,26 @@ export function registerAuthRoutes(app: FastifyInstance, config: InviteBetaConfi
   });
 
   app.all("/api/auth/me", { onRequest: inviteBetaReadPreflight }, async (req, reply) => {
-    const active = await readRequestSession(req, config);
-    if (!active) return reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+    const active = await readRequestPrincipal(req, config);
+    if (!active.ok) return reply.code(active.status).send({ error: "AUTHENTICATION_REQUIRED" });
 
     const { userId: id, role, name } = active.principal;
     return reply.send({ authenticated: true, user: { id, role, name } });
   });
 
-  app.all("/api/auth/logout", { onRequest: requireMethod("POST") }, async (req, reply) => {
-    const active = await readRequestSession(req, config);
-    if (!active) return reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+  app.all("/api/auth/logout", {
+    onRequest: [requireMethod("POST"), async (req, reply) => {
+      if (!hasSupportedCredential(req)) {
+        await reply.code(401).send({ error: "AUTHENTICATION_REQUIRED" });
+      }
+    }],
+  }, async (req, reply) => {
+    const active = await readRequestPrincipal(req, config);
+    if (!active.ok) return reply.code(active.status).send({ error: "AUTHENTICATION_REQUIRED" });
+    if ("patToken" in active) {
+      await recordPatScopeDenied(config, active.principal, req, "session_required");
+      return reply.code(403).send({ error: "SESSION_REQUIRED" });
+    }
     if (!isAuthorizedWrite(req, config, active.principal)) {
       return reply.code(403).send({ error: "WRITE_FORBIDDEN" });
     }

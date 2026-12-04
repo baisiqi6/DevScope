@@ -59,7 +59,8 @@ const HELP_TEXT = `DevScope CLI
 环境变量:
   DEVSCOPE_BASE_URL   API 地址，默认 http://localhost:3100
   DEVSCOPE_USERNAME   Basic Auth 用户名（与密码同时设置，仅 HTTPS/本机回环）
-  DEVSCOPE_PASSWORD   Basic Auth 密码（与用户名同时设置，仅 HTTPS/本机回环）`;
+  DEVSCOPE_PASSWORD   Basic Auth 密码（与用户名同时设置，仅 HTTPS/本机回环）
+  DEVSCOPE_TOKEN      Bearer PAT（仅 HTTPS/本机回环，不可与 Basic Auth 混用）`;
 
 class CliUsageError extends Error {}
 

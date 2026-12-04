@@ -381,12 +381,12 @@ describe.skipIf(!connectionString)("invite beta slice 1 over real Fastify and Po
   });
 
   it("rejects missing, invalid, expired, revoked and bound invitations before creating an account", async () => {
-    const expired = await invite(1);
+    const expired = await invite(60_000);
     const revoked = await invite();
     const bound = await invite();
     await revokeInvitation(db, { invitationId: revoked.invitation.id, now: now() });
     await db.update(invitations).set({ boundGithubUserId: viewers.b.id }).where(eq(invitations.id, bound.invitation.id));
-    ms++;
+    ms += 60_000;
     const initial = await authSnapshot();
     for (const [invitationToken, error] of [
       [undefined, "INVITE_REQUIRED"],

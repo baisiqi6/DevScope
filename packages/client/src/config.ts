@@ -4,6 +4,7 @@ export interface DevScopeEnvironment {
   DEVSCOPE_BASE_URL?: string;
   DEVSCOPE_USERNAME?: string;
   DEVSCOPE_PASSWORD?: string;
+  DEVSCOPE_TOKEN?: string;
 }
 
 export interface DevScopeConnectionConfig {
@@ -30,12 +31,30 @@ export function createBasicAuthHeaders(username: string, password: string): Reco
   return { Authorization: `Basic ${credentials}` };
 }
 
+export function createBearerAuthHeaders(token: string): Record<string, string> {
+  return { Authorization: `Bearer ${token}` };
+}
+
 export function resolveDevScopeConnection(
   env: DevScopeEnvironment = process.env
 ): DevScopeConnectionConfig {
   const username = env.DEVSCOPE_USERNAME?.trim();
   const password = env.DEVSCOPE_PASSWORD;
   const baseUrl = normalizeBaseUrl(env.DEVSCOPE_BASE_URL ?? DEFAULT_DEVSCOPE_BASE_URL);
+
+  if (env.DEVSCOPE_TOKEN !== undefined) {
+    if (env.DEVSCOPE_USERNAME !== undefined || password !== undefined) {
+      throw new Error('DEVSCOPE_TOKEN 不能与 DEVSCOPE_USERNAME 或 DEVSCOPE_PASSWORD 同时设置');
+    }
+    const token = env.DEVSCOPE_TOKEN.trim();
+    if (!token) {
+      throw new Error('DEVSCOPE_TOKEN 不能为空');
+    }
+    if (!isSecureCredentialTarget(baseUrl)) {
+      throw new Error('DEVSCOPE_TOKEN 只允许发送到 HTTPS 或本机回环地址');
+    }
+    return { baseUrl, headers: createBearerAuthHeaders(token) };
+  }
 
   if ((username && !password) || (!username && password)) {
     throw new Error('DEVSCOPE_USERNAME 与 DEVSCOPE_PASSWORD 必须同时设置');

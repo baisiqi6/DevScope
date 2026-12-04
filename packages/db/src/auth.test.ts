@@ -1,18 +1,38 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
+import { sanitizeAuditMetadata } from "./audit";
 import {
   completeGitHubOAuthLogin,
   computePkceChallengeS256,
   consumeOAuthState,
   createOAuthState,
+  extractPersonalAccessTokenPrefix,
   generateOpaqueToken,
+  generatePersonalAccessToken,
   hashSecretToken,
   verifySecretTokenHash,
 } from "./auth";
 import * as schema from "./schema";
 
 describe("auth token primitives", () => {
+  it("generates a dsk_ token from 32 random bytes with a 12-character public prefix", () => {
+    const { token, tokenPrefix } = generatePersonalAccessToken();
+    expect(token).toMatch(/^dsk_[A-Za-z0-9_-]{43}$/);
+    expect(Buffer.from(token.slice(4), "base64url")).toHaveLength(32);
+    expect(tokenPrefix).toMatch(/^dsk_[A-Za-z0-9_-]{8}$/);
+    expect(tokenPrefix).toBe(token.slice(0, 12));
+    expect(generatePersonalAccessToken().token).not.toBe(token);
+  });
+
+  it("only extracts a prefix from syntactically valid PATs", () => {
+    expect(extractPersonalAccessTokenPrefix(`dsk_${"Ab-0_123".repeat(4)}`)).toBe("dsk_Ab-0_123");
+    expect(extractPersonalAccessTokenPrefix(`DSK_${"a".repeat(128)}`)).toBe("DSK_aaaaaaaa");
+    for (const token of ["dsk_Ab-0_123", `dsk_${"a".repeat(129)}`, `dsk_+${"a".repeat(32)}`, "token"]) {
+      expect(extractPersonalAccessTokenPrefix(token)).toBeNull();
+    }
+  });
+
   it("generates independent base64url tokens with at least 256 random bits", () => {
     const tokens = Array.from({ length: 32 }, () => generateOpaqueToken());
     expect(new Set(tokens).size).toBe(tokens.length);
@@ -49,6 +69,49 @@ describe("auth token primitives", () => {
   it("matches the RFC 7636 Appendix B S256 vector", () => {
     expect(computePkceChallengeS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"))
       .toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+  });
+});
+
+describe("audit metadata", () => {
+  it("drops sensitive keys recursively and redacts credential values before truncating", () => {
+    expect(sanitizeAuditMetadata({
+      tokenPrefix: "dsk_Ab-0_123",
+      TokenPrefix: "dsk_00000000",
+      previousTokenPrefix: "dsk_11111111",
+      sessionToken: "hidden",
+      secret: "hidden",
+      dbPassword: "hidden",
+      authORIZATION: "hidden",
+      cookie: "hidden",
+      pepper: "hidden",
+      tokenHash: "hidden",
+      csrf: "hidden",
+      verifier: "hidden",
+      providerCredentials: "hidden",
+      requestBody: "hidden",
+      responseContent: "hidden",
+      nested: [{ password: "hidden", label: `PAT dsk_${"x".repeat(43)}` }],
+      bearer: "Bearer abc",
+      basic: "basic abc",
+      details: "x".repeat(201),
+      tail: `${"x".repeat(201)} DSK_${"a".repeat(43)}`,
+    })).toEqual({
+      tokenPrefix: "dsk_Ab-0_123",
+      nested: [{ label: "[redacted]" }],
+      bearer: "[redacted]",
+      basic: "[redacted]",
+      details: "x".repeat(200),
+      tail: "[redacted]",
+    });
+  });
+
+  it("drops circular references and containers beyond four levels", () => {
+    const metadata: Record<string, unknown> = {
+      a: { b: { c: { allowed: true, d: { omitted: true } } } },
+    };
+    metadata.loop = metadata;
+    expect(sanitizeAuditMetadata(metadata)).toEqual({ a: { b: { c: { allowed: true } } } });
+    expect(sanitizeAuditMetadata()).toEqual({});
   });
 });
 

@@ -5,6 +5,7 @@ import { findCurrentUserId, getOrCreateCurrentUserId } from "./current-user";
 
 export interface SessionPrincipal {
   kind: "user";
+  authMethod: "session";
   userId: number;
   role: "member" | "admin";
   name: string | null;
@@ -12,10 +13,33 @@ export interface SessionPrincipal {
   csrfTokenHash: string;
 }
 
+export interface PatPrincipal {
+  kind: "user";
+  authMethod: "pat";
+  userId: number;
+  role: "member" | "admin";
+  name: string | null;
+  patId: number;
+  patScope: "read" | "write";
+}
+
+export type RequestPrincipal = SessionPrincipal | PatPrincipal;
+
+export interface RotatedSession {
+  sessionToken: string;
+  csrfToken: string;
+  expiresAt: Date;
+  now: Date;
+}
+
 export interface Context extends Pick<CreateFastifyContextOptions, "req" | "res"> {
   db: Db;
   authMode?: "single-user" | "invite-beta";
-  principal?: SessionPrincipal | null;
+  principal?: RequestPrincipal | null;
+  sessionToken?: string;
+  sessionPepper?: string;
+  now?: () => Date;
+  onSessionRotated?: (rotated: RotatedSession) => void;
 }
 
 export async function resolveRequestUserId(ctx: Context): Promise<number> {

@@ -6,15 +6,18 @@ import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
 import {
   hasClaimedRequestUserId,
-  hasSessionCookie,
+  hasSupportedCredential,
   isAuthorizedWrite,
-  readRequestSession,
+  readBearerPatToken,
+  readRequestPrincipal,
+  recordPatScopeDenied,
   registerAuthRoutes,
-  touchRequestSession,
+  setSessionCookies,
+  touchRequestPrincipal,
   type InviteBetaConfig,
   type InviteBetaOptions,
 } from "./auth-routes";
-import type { Context } from "./context";
+import type { Context, RotatedSession } from "./context";
 import { appRouter } from "./router";
 import { registerDocsRoute } from "./docs";
 import { registerAgentWorkflowSSE } from "./routes/sse/agent-workflow";
@@ -133,6 +136,10 @@ function createSingleUserTRPCHandler(db: Db) {
 const anonymousQuery = { status: "admitted", kind: "query", auth: "anonymous" } as const;
 const authenticatedQuery = { status: "admitted", kind: "query", auth: "authenticated" } as const;
 const authenticatedMutation = { status: "admitted", kind: "mutation", auth: "authenticated" } as const;
+const sessionOnlyQuery = { ...authenticatedQuery, sessionOnly: true } as const;
+const sessionOnlyMutation = { ...authenticatedMutation, sessionOnly: true } as const;
+const adminQuery = { ...sessionOnlyQuery, auth: "admin" } as const;
+const adminMutation = { ...sessionOnlyMutation, auth: "admin" } as const;
 const disabled = { status: "disabled", reason: "disabled" } as const;
 const deferredExternalIO = { status: "disabled", reason: "deferred_external_io" } as const;
 const deferredWorkerJob = { status: "disabled", reason: "deferred_worker_job" } as const;
@@ -199,6 +206,17 @@ export const inviteBetaRouteRegistry = {
   "discovery.getTrending": authenticatedQuery,
   "discovery.getRadar": authenticatedQuery,
 
+  "invite.create": adminMutation,
+  "invite.list": adminQuery,
+  "invite.revoke": adminMutation,
+  "admin.users.list": adminQuery,
+  "admin.users.disable": adminMutation,
+
+  "personalAccessToken.create": sessionOnlyMutation,
+  "personalAccessToken.list": sessionOnlyQuery,
+  "personalAccessToken.revoke": sessionOnlyMutation,
+  "personalAccessToken.rotate": sessionOnlyMutation,
+
   greet: disabled,
 
   getFollowing: deferredExternalIO,
@@ -225,7 +243,7 @@ type AdmittedBetaProcedure = {
   [Path in keyof RouteRegistry]: RouteRegistry[Path]["status"] extends "admitted" ? Path : never;
 }[keyof RouteRegistry];
 
-const betaProcedurePath = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+const betaProcedurePath = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
 
 function isAdmittedBetaProcedure(path: string): path is AdmittedBetaProcedure {
   return Object.hasOwn(inviteBetaRouteRegistry, path) &&
@@ -233,17 +251,17 @@ function isAdmittedBetaProcedure(path: string): path is AdmittedBetaProcedure {
 }
 
 function resolveCallerProcedure(caller: ReturnType<typeof appRouter.createCaller>, path: AdmittedBetaProcedure) {
-  const [name, nested] = path.split(".", 2);
   // tRPC's caller is a proxy. Check own properties on the router record before indexing it.
-  const routes: Record<string, object> = appRouter._def.record;
-  if (!Object.hasOwn(routes, name) || (nested && !Object.hasOwn(routes[name], nested))) {
-    throw new TRPCError({ code: "FORBIDDEN" });
+  let record: unknown = appRouter._def.record;
+  let procedure: unknown = caller;
+  for (const segment of path.split(".")) {
+    if (typeof record !== "object" || record === null || !Object.hasOwn(record, segment)) {
+      throw new TRPCError({ code: "FORBIDDEN" });
+    }
+    record = (record as Record<string, unknown>)[segment];
+    procedure = (procedure as Record<string, unknown>)[segment];
   }
-
-  const entries = caller as unknown as Record<string, unknown>;
-  return (nested
-    ? (entries[name] as Record<string, unknown>)[nested]
-    : entries[name]) as (input: unknown) => Promise<unknown>;
+  return procedure as (input: unknown) => Promise<unknown>;
 }
 
 function hasClaimedUserId(input: unknown): boolean {
@@ -296,7 +314,7 @@ function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) 
   const admitted = new WeakMap<FastifyRequest, {
     paths: AdmittedBetaProcedure[];
     kind: "query" | "mutation";
-    needsSession: boolean;
+    needsPrincipal: boolean;
   }>();
 
   for (const prefix of ["/trpc", "/api/trpc"]) {
@@ -318,28 +336,41 @@ function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) 
           return;
         }
 
-        const needsSession = paths.some((name) => inviteBetaRouteRegistry[name].auth === "authenticated");
-        if (needsSession && !hasSessionCookie(req)) {
+        const needsPrincipal = paths.some((name) => inviteBetaRouteRegistry[name].auth !== "anonymous");
+        if (needsPrincipal && !hasSupportedCredential(req)) {
           await reply.code(401).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
           return;
         }
-        if ((kind === "mutation" && req.headers.origin !== config.origin) ||
+        if ((kind === "mutation" && readBearerPatToken(req) === undefined && req.headers.origin !== config.origin) ||
             hasClaimedRequestUserId(req)) {
           await reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
           return;
         }
-        admitted.set(req, { paths, kind, needsSession });
+        admitted.set(req, { paths, kind, needsPrincipal });
       },
     }, async (req, reply) => {
       const preflight = admitted.get(req);
       if (!preflight) return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
-      const { paths, kind, needsSession } = preflight;
-      const active = needsSession ? await readRequestSession(req, config) : null;
-      if (needsSession && !active) {
-        return reply.code(401).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
+      const { paths, kind, needsPrincipal } = preflight;
+      const active = needsPrincipal ? await readRequestPrincipal(req, config) : null;
+      if (active && !active.ok) {
+        return reply.code(active.status).send(sliceError(new TRPCError({ code: "UNAUTHORIZED" })));
       }
-      if (kind === "mutation" && (!active || !isAuthorizedWrite(req, config, active.principal))) {
-        return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+      const entries = paths.map((path) => inviteBetaRouteRegistry[path]);
+      const principal = active?.principal;
+      const forbidden = () => reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+      if (principal?.authMethod === "pat" && entries.some((entry) => "sessionOnly" in entry && entry.sessionOnly)) {
+        await recordPatScopeDenied(config, principal, req, "session_required");
+        return forbidden();
+      }
+      if (entries.some((entry) => entry.auth === "admin") && principal?.role !== "admin") return forbidden();
+      if (kind === "mutation") {
+        if (!principal) return forbidden();
+        if (principal.authMethod === "pat" && principal.patScope !== "write") {
+          await recordPatScopeDenied(config, principal, req, "write_scope_required");
+          return forbidden();
+        }
+        if (principal.authMethod === "session" && !isAuthorizedWrite(req, config, principal)) return forbidden();
       }
       const query = req.query as Record<string, unknown>;
       const batch = paths.length > 1 || query.batch === "1";
@@ -350,33 +381,44 @@ function registerInviteBetaTRPC(app: FastifyInstance, config: InviteBetaConfig) 
         return reply.code(400).send(sliceError(new TRPCError({ code: "BAD_REQUEST" })));
       }
       if (hasClaimedUserId(req.body) || inputs.some(hasClaimedUserId)) {
-        return reply.code(403).send(sliceError(new TRPCError({ code: "FORBIDDEN" })));
+        return forbidden();
       }
-      const caller = appRouter.createCaller({
+      let rotatedSession: RotatedSession | undefined;
+      const context: Context = {
         db: config.db,
         req,
         res: reply,
         authMode: "invite-beta",
-        principal: active?.principal ?? null,
-      });
+        principal: principal ?? null,
+        sessionPepper: config.sessionPepper,
+        now: config.now,
+        ...(active && "sessionToken" in active ? { sessionToken: active.sessionToken } : {}),
+        onSessionRotated(rotated) {
+          context.sessionToken = rotated.sessionToken;
+          rotatedSession = rotated;
+        },
+      };
+      const caller = appRouter.createCaller(context);
       const results = [];
-      let usedSession = false;
+      let usedPrincipal = false;
       for (const [index, path] of paths.entries()) {
         try {
           // Each procedure validates the transported input against its own schema.
           const procedure = resolveCallerProcedure(caller, path);
           const data = await procedure(inputs[index]);
           results.push({ result: { data } });
-          usedSession ||= inviteBetaRouteRegistry[path].auth === "authenticated";
+          usedPrincipal ||= inviteBetaRouteRegistry[path].auth !== "anonymous";
         } catch (error) {
           const formatted = sliceError(error);
           if (!batch) return reply.code(formatted.error.data.httpStatus).send(formatted);
           results.push(formatted);
         }
       }
-      if (active && usedSession) {
-        // Idle expiry slides only after successful use. A failed touch must not hide a committed mutation.
-        await touchRequestSession(config, active.sessionToken);
+      if (rotatedSession) {
+        setSessionCookies(reply, config, rotatedSession);
+      } else if (active && usedPrincipal) {
+        // Update usage after successful dispatch without hiding a committed mutation on touch failure.
+        await touchRequestPrincipal(config, active);
       }
       return reply.send(batch ? results : results[0]);
     });
