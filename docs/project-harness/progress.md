@@ -1,11 +1,13 @@
 # DevScope Harness 进展
 
-> 更新时间：2026-10-28（UTC）
-> 生产运行基线：HTTPS 配置 PR #80 已部署，server HEAD `e577c1e9eb9045ed74a1ed725516d1f19564a810`；三业务镜像仍为 `791ebab9fd68f0e6866631d6450edec78134e660`，本次未重建
+> 更新时间：2026-12-04（UTC）
+> 生产运行基线：PR #83（Issue #82 语义搜索分块与检索修复）已通过 run `47291104370` 部署，server HEAD 与三业务镜像（`api`/`web`/`worker`）均为 `4a3d0d756f6317844059dd93cd282b8169b2b957`（`:rollback` 锚点 `791ebab9fd68f0e6866631d6450edec78134e660`）；无数据库迁移
 > 部署形态：Standalone
-> 当前状态：Issue #79 HTTPS、跳转、认证、续期演练与服务器timer已完成生产验证和独立closeout，Harness已关闭。历史dogfood状态以对应Issue/回执为准。
+> 当前状态：Issue #82 已完成代码修复、受控生产部署与全库 170 活跃仓重切验收并关闭；Harness 保持关闭态。历史 dogfood 状态以对应 GitHub Issue/回执为准。
 
 ## 当前状态
+
+2026-12-04（UTC）：PR #83（`4a3d0d756f6317844059dd93cd282b8169b2b957`）通过本地四门禁、OMP `glm-5.4` 异构只读审查 `APPROVE` 与 required `quality`/`integration` 后合入 `main`，并经受控部署 run `47291104370` 无迁移上线。服务器 HEAD、三业务镜像 revision 与目标 SHA 一致，`:rollback` 保留 `791ebab9`，`devscope-postgres`/`devscope-nginx`/`devscope-https` 未重建且健康；内部与公网 HTTPS 401/200 访问控制复核通过。随后经官方 API 受控串行重切并重向量化全部 170 个活跃正式仓库（总 chunks 由 138,123 降至 4,259，瘦身 96.92%），按 Issue #82 同口径复测全部 170 仓 1,589 条 Top-10 命中达成 0 空块、0 微碎块、170/170 干净，Issue #82 已关闭。
 
 2026-10-28（UTC）：PR #80通过required quality/integration与独立发布前审查后完成配置-only生产接入。`devscope.cn`/`www.devscope.cn` 可信HTTPS、认证首页/API/同源前端API/17静态资源、HTTP308、真实renew dry-run及服务器timer已验证；原五容器ID/image/StartedAt、原auth/.env/Compose和共享路由保持不变。初次离线镜像引用、一次CAA查询失败与SSH stdin问题均安全定位恢复，详细事实见 [verification](tasks/issue-79/verification.md)。独立生产Reviewer APPROVE并通过exact-packet gate，Harness已关闭；不把三业务镜像描述为本轮重建，不称未来真实到期换证已发生。备案号页脚留待独立Web发布。
 
