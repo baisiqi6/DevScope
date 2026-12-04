@@ -120,6 +120,13 @@
       "when": 1788408213449,
       "tag": "0016_clumsy_spirit",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796376363599,
+      "tag": "0017_lumpy_johnny_storm",
+      "breakpoints": true
     }
   ]
 }
