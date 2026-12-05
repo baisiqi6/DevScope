@@ -41,9 +41,13 @@ TCP 443，通过显式 external network 连接现有 `api:3100`、`web:3000`，�
 数据库、共享 HTTP Nginx 或 `depends_on`。`nginx/https/nginx.conf` 只接受
 `devscope.cn` / `www.devscope.cn`，使用 TLS 1.2/1.3，不加载同机其他应用的 shared routes。
 
-HTTP 与 TLS 共用 `nginx/conf.d/devscope-locations.inc` 中原有四类代理路径，保留 Basic Auth、
-SSE、WebSocket 和基于真实 `$scheme` 的 `X-Forwarded-Proto`。TLS 额外精确加载服务器
-`devscope-auth.conf`（缺失则配置检查失败）；缺 htpasswd 或密码错误不会匿名代理到应用。
+HTTP 与 TLS 共用 `nginx/conf.d/devscope-locations.inc` 中原有四类代理路径，保留 SSE、WebSocket
+和基于真实 `$scheme` 的 `X-Forwarded-Proto`。`nginx/https/nginx.conf` 将 `https://www.devscope.cn/*`
+统一 `308` 归拢至 `https://devscope.cn$request_uri`，保证浏览器 `Origin` 与 `APP_ORIGIN` 一致。
+TLS 精确加载服务器 `devscope-auth.conf`（缺失则配置检查失败）：在 `single-user` 模式下启用 Basic Auth，
+在生产 `invite-beta` 模式下切换为 `auth_basic off;`（由应用层 OAuth/Session/PAT 鉴权，`.devscope.htpasswd`
+留作回滚备份）。注意 `./nginx/https/nginx.conf` 为单文件 bind mount，变更后须重建 `devscope-https`
+才能看到新 inode。
 完整证书目录只读挂入 TLS 容器，使 Certbot `live → archive` 轮换 symlink 持续可见。
 
 HTTP 入口的服务器专属片段分为 ACME bootstrap 和精确域名 redirect 两阶段，未安装时保留
@@ -265,14 +269,16 @@ GitHub、数据库或模型服务。
 - tRPC：Web 与 API 的类型共享；
 - Drizzle：数据库 schema 和查询类型推断。
 
-这些机制不能替代鉴权和租户隔离。当前 tRPC 路由仍使用 `publicProcedure`，所以系统只适合在外层访问控制保护下作为单用户私有服务运行。
+这些机制不能替代鉴权和租户隔离。应用支持两种显式认证模式：
+
+- `single-user`（本地开发默认）：保留历史单用户兼容解析与 `publicProcedure`，只适合本地或外层访问控制保护下运行；
+- `invite-beta`（当前生产模式）：通过 fail-closed 路由注册表、GitHub OAuth（PKCE S256 + 浏览器绑定 state + 最小权限）、服务端 opaque Session + CSRF/Origin 校验、一次性邀请、`DEVSCOPE_TOKEN` PAT、用户级加密 `github_credentials` 与 `user`/`system` Worker 主体拆分实现邀请制多用户隔离。
 
 ## 当前风险与演进方向
 
-### 单用户假设
+### 多用户内测与公开产品边界
 
-身份解析仍使用默认用户/首个用户语义。公开多用户版必须先接入统一会话身份，再进行完整授权测试；
-现有显式 `userId` 查询边界只是必要基础，不等于鉴权已经完成。
+生产已进入邀请制多用户内测（`invite-beta`），未认证请求默认 fail-closed 拒绝，用户任务不会回退到进程级 `GITHUB_TOKEN`。但面向公开自由注册的自助账号删除/数据导出（`deletion_requests` / `retention_holds` / tombstone）、告警面板与恢复演练尚未实现，扩大到公开注册前仍须完成对应阶段。
 
 ### 数据库演进
 

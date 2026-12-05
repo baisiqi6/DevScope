@@ -6,25 +6,22 @@ DevScope 提供统一 API Client、`devscope` CLI 和 MCP stdio Server。CLI 与
 
 ## 当前边界
 
-- 当前仍是单用户私有版；tRPC 路由中的 `publicProcedure` 不代表适合公开匿名访问。
-- 本地开发默认直接访问 `http://localhost:3100`。
-- 生产环境仍由 Nginx Basic Auth 保护；CLI/MCP 只是转发对应请求头，不是应用内账号系统。
-- Basic Auth 只允许发送到 `https://` 或本机回环地址；公网 `http://` 会被 Client 拒绝，避免密码明文经过网络。
-- 不支持 `--password` 参数，避免密码出现在 shell history 或进程列表。
+- 生产环境（`https://devscope.cn`）运行在邀请制多用户内测模式（`API_AUTH_MODE=invite-beta`），CLI/MCP 统一使用 Web `/settings` 生成的个人访问令牌 `DEVSCOPE_TOKEN`（`dsk_...`，区分 `read` / `write` 权限，按当前用户租户边界执行）。
+- 本地开发或显式保留 `single-user` 的私有部署默认访问 `http://localhost:3100`；若仍使用 Nginx Basic Auth 保护，可成对设置 `DEVSCOPE_USERNAME` / `DEVSCOPE_PASSWORD`（**禁止与 `DEVSCOPE_TOKEN` 同时设置**，API 也会拒绝混合凭据）。
+- `DEVSCOPE_TOKEN` 与 Basic Auth 均只允许发送到 `https://` 或本机回环地址；公网 `http://` 会被 Client 拒绝，避免凭据明文经过网络。
+- 不支持 `--password` 参数，避免密码或令牌出现在 shell history 或进程列表。
 - 健康分析、图谱重建和技术雷达发现任务使用 PostgreSQL 持久队列与独立 Worker；现有仓库采集和向量化路径仍由 API 调度，不应把二者混为同一可靠性等级。
 
 ## 连接配置
 
-| 环境变量            | 必需性 | 说明                                               |
-| ------------------- | ------ | -------------------------------------------------- |
-| `DEVSCOPE_BASE_URL` | 可选   | API 或反向代理根地址，默认 `http://localhost:3100` |
-| `DEVSCOPE_USERNAME` | 成对   | Nginx Basic Auth 用户名                            |
-| `DEVSCOPE_PASSWORD` | 成对   | Nginx Basic Auth 密码                              |
+| 环境变量            | 必需性 | 说明                                                               |
+| ------------------- | ------ | ------------------------------------------------------------------ |
+| `DEVSCOPE_BASE_URL` | 可选   | API 或反向代理根地址，默认 `http://localhost:3100`                 |
+| `DEVSCOPE_TOKEN`    | 推荐   | `invite-beta` Bearer PAT（`dsk_...`，不可与 Basic Auth 同时设置）  |
+| `DEVSCOPE_USERNAME` | 成对   | 传统 `single-user` + Nginx Basic Auth 用户名                       |
+| `DEVSCOPE_PASSWORD` | 成对   | 传统 `single-user` + Nginx Basic Auth 密码                         |
 
-用户名和密码必须同时设置。它们从调用进程环境读取，不会自动从项目 `.env` 加载。远程优先使用
-`https://devscope.cn`（须先按运行手册完成证书与访问控制验收），不得关闭 TLS 校验。
-原 SSH tunnel 的本机回环入口继续保留，适合受控运维或 HTTPS 尚未验收的阶段；不要把带认证的
-Client 指向公网 HTTP，也不要用公网 HTTP 的 308 代替安全连接。
+凭据从调用进程环境读取，不会自动从项目 `.env` 加载；`DEVSCOPE_TOKEN` 不可与 `DEVSCOPE_USERNAME` / `DEVSCOPE_PASSWORD` 混用。远程优先使用 `https://devscope.cn`，不得关闭 TLS 校验。原 SSH tunnel 的本机回环入口继续保留，适合受控运维场景；不要把带认证的 Client 指向公网 HTTP，也不要用公网 HTTP 的 308 代替安全连接。
 
 本地示例：
 
@@ -32,7 +29,14 @@ Client 指向公网 HTTP，也不要用公网 HTTP 的 308 代替安全连接。
 export DEVSCOPE_BASE_URL=http://localhost:3100
 ```
 
-受保护环境示例：
+生产 `invite-beta` 环境示例（推荐）：
+
+```bash
+export DEVSCOPE_BASE_URL=https://devscope.cn
+export DEVSCOPE_TOKEN='dsk_your_personal_access_token'
+```
+
+传统 `single-user` + Basic Auth 环境示例：
 
 ```bash
 export DEVSCOPE_BASE_URL=https://devscope.cn

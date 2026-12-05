@@ -1,11 +1,10 @@
 {
   "project": "devscope",
   "harness_root": "docs/project-harness",
-  "generated_at": "2026-10-28T18:53:40Z",
+  "generated_at": "2026-12-05T05:52:58Z",
   "source": {
     "checklist_path": "docs/project-harness/harness-checklist.json",
-    "checklist_sha256": "8a02e52743c8a6162d4df499f57915341b7b9538fe6c5a8cddc1c800db0ffaaf",
-    "coordinate_ledger_included": false
+    "checklist_sha256": "86b352deeebcf9b6b53df71ee1e7ba4f79864c60a4233472972e21b94c6b43ee"
   },
   "current_status": "",
   "current_item": null,
@@ -31,9 +30,9 @@
     "current_task_plan": "docs/project-harness/current/task_plan.md"
   },
   "commands": {
-    "state": ".planning/harness-runtime/harnessctl state",
-    "session_init": ".planning/harness-runtime/harnessctl session-init",
-    "validate_checklist": "python3 .planning/harness-runtime/validate_checklist.py docs/project-harness/harness-checklist.json",
+    "state": "scripts/harness/harnessctl state",
+    "session_init": "scripts/harness/harnessctl session-init",
+    "validate_checklist": "python3 scripts/harness/validate_checklist.py docs/project-harness/harness-checklist.json",
     "lint": "pnpm lint",
     "typecheck": "pnpm typecheck",
     "test": "pnpm test",
@@ -56,145 +55,6 @@
   },
   "open_risks": [],
   "recent_events": [
-    {
-      "actor": "https-operator",
-      "artifacts": [
-        "docs/project-harness/current/review-packet.md"
-      ],
-      "branch": null,
-      "causation_id": null,
-      "created_at": "2026-10-28T17:46:36Z",
-      "id": "evt-20261028T174636Z-b18ad765",
-      "idempotency_key": "REVIEW:issue-79:requested:https-operator",
-      "metadata": {},
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "requested",
-      "summary": "Review requested for issue-79",
-      "target": "https-code-reviewer",
-      "task": "issue-79",
-      "type": "REVIEW",
-      "visible_header": "[REVIEW] id=evt-20261028T174636Z-b18ad765 task=issue-79 actor=https-operator target=https-code-reviewer status=requested artifacts=docs/project-harness/current/review-packet.md"
-    },
-    {
-      "actor": "https-code-reviewer",
-      "artifacts": [
-        "docs/project-harness/tasks/issue-79/code-review.md"
-      ],
-      "branch": null,
-      "causation_id": null,
-      "created_at": "2026-10-28T17:48:07Z",
-      "id": "evt-20261028T174807Z-bda68bb8",
-      "idempotency_key": "REVIEW:issue-79:approved:https-code-reviewer",
-      "metadata": {
-        "reviewed_packet_sha256": "ea919a18ffe7143c9392260520e3e1327abdfd290bcae74c6e75daf16386c8c2",
-        "source_plan_sha256": "c8ac65a88f55b9af719bbee3976af98fe62ffc5ac68b778bb4201ec97a249e27"
-      },
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "approved",
-      "summary": "Task1 continuity复审APPROVE：原P2与P1均ADDRESSED；定向helper及workflow失败传播完整，真实DNS/IP切换502→helper→200且edge ID不变，新旧镜像各11/11记录吻合。无新实质finding；生产Task2尚待独立验收。",
-      "target": "https-operator",
-      "task": "issue-79",
-      "type": "REVIEW",
-      "visible_header": "[REVIEW] id=evt-20261028T174807Z-bda68bb8 task=issue-79 actor=https-code-reviewer target=https-operator status=approved artifacts=docs/project-harness/tasks/issue-79/code-review.md"
-    },
-    {
-      "actor": "https-operator",
-      "artifacts": [
-        "docs/project-harness/current/review-packet.md"
-      ],
-      "branch": null,
-      "causation_id": null,
-      "created_at": "2026-10-28T17:52:05Z",
-      "id": "evt-20261028T175205Z-3babe127",
-      "idempotency_key": "REVIEW:issue-79:requested:https-operator",
-      "metadata": {},
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "requested",
-      "summary": "Review requested for issue-79",
-      "target": "https-final-reviewer",
-      "task": "issue-79",
-      "type": "REVIEW",
-      "visible_header": "[REVIEW] id=evt-20261028T175205Z-3babe127 task=issue-79 actor=https-operator target=https-final-reviewer status=requested artifacts=docs/project-harness/current/review-packet.md"
-    },
-    {
-      "actor": "https-final-reviewer",
-      "artifacts": [
-        "docs/project-harness/tasks/issue-79/release-review.md"
-      ],
-      "branch": null,
-      "causation_id": null,
-      "created_at": "2026-10-28T17:56:01Z",
-      "id": "evt-20261028T175601Z-4283b35f",
-      "idempotency_key": "REVIEW:issue-79:approved:https-final-reviewer",
-      "metadata": {
-        "reviewed_packet_sha256": "26da7200607e52b25f559135a429c98c7b3aec01008f8b4da90c4701b24ccbac",
-        "source_plan_sha256": "9293a93f04b04f13cfc2874238eff8b29f22c19f99960f3e4738e196cfa7a03d"
-      },
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "approved",
-      "summary": "Whole-branch limited-fresh APPROVE at e251d3b: no substantive P0-P3 findings; code merge and controlled Task2 readiness only, required CI and all production ACME/TLS/auth/timer/container invariants remain pending; no deployment authority or final closeout.",
-      "target": "https-operator",
-      "task": "issue-79",
-      "type": "REVIEW",
-      "visible_header": "[REVIEW] id=evt-20261028T175601Z-4283b35f task=issue-79 actor=https-final-reviewer target=https-operator status=approved artifacts=docs/project-harness/tasks/issue-79/release-review.md"
-    },
-    {
-      "actor": "https-operator",
-      "artifacts": [],
-      "branch": "codex/devscope-https-closeout",
-      "causation_id": null,
-      "created_at": "2026-10-28T18:33:04Z",
-      "id": "evt-20261028T183304Z-2ab9fb64",
-      "idempotency_key": "ACCEPT:issue-79:running:https-operator",
-      "metadata": {
-        "force_reason": null,
-        "session": "devscope-https-20261028"
-      },
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "running",
-      "summary": "https-operator accepted issue-79",
-      "target": "https-operator",
-      "task": "issue-79",
-      "type": "ACCEPT",
-      "visible_header": "[ACCEPT] id=evt-20261028T183304Z-2ab9fb64 task=issue-79 actor=https-operator target=https-operator status=running branch=codex/devscope-https-closeout"
-    },
-    {
-      "actor": "https-operator",
-      "artifacts": [
-        "docs/project-harness/current/closeout-packet.md"
-      ],
-      "branch": null,
-      "causation_id": null,
-      "created_at": "2026-10-28T18:40:18Z",
-      "id": "evt-20261028T184018Z-eb7932a0",
-      "idempotency_key": "RESULT:issue-79:closeout_requested:https-operator",
-      "metadata": {},
-      "parent": null,
-      "pr": null,
-      "publish_status": "local_only",
-      "schema_version": 1,
-      "status": "closeout_requested",
-      "summary": "Closeout requested for issue-79",
-      "target": "https-production-reviewer",
-      "task": "issue-79",
-      "type": "RESULT",
-      "visible_header": "[RESULT] id=evt-20261028T184018Z-eb7932a0 task=issue-79 actor=https-operator target=https-production-reviewer status=closeout_requested artifacts=docs/project-harness/current/closeout-packet.md"
-    },
     {
       "actor": "https-production-reviewer",
       "artifacts": [
@@ -241,6 +101,147 @@
       "task": "issue-79",
       "type": "CLOSE",
       "visible_header": "[CLOSE] id=evt-20261028T184657Z-306cbb2d task=issue-79 actor=https-operator status=done"
+    },
+    {
+      "actor": "operator",
+      "artifacts": [
+        "docs/project-harness/current/review-packet.md"
+      ],
+      "branch": null,
+      "causation_id": null,
+      "created_at": "2026-11-11T02:42:57Z",
+      "id": "evt-20261111T024257Z-887ec8ca",
+      "idempotency_key": "REVIEW:product-6-public-multi-user-hardening:requested:operator",
+      "metadata": {},
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "requested",
+      "summary": "Review requested for product-6-public-multi-user-hardening",
+      "target": "invite_phase0_reviewer",
+      "task": "product-6-public-multi-user-hardening",
+      "type": "REVIEW",
+      "visible_header": "[REVIEW] id=evt-20261111T024257Z-887ec8ca task=product-6-public-multi-user-hardening actor=operator target=invite_phase0_reviewer status=requested artifacts=docs/project-harness/current/review-packet.md"
+    },
+    {
+      "actor": "invite_phase0_reviewer",
+      "artifacts": [
+        "docs/project-harness/tasks/product-6-public-multi-user-hardening/phase-0-review.md"
+      ],
+      "branch": null,
+      "causation_id": null,
+      "created_at": "2026-11-11T03:00:39Z",
+      "id": "evt-20261111T030039Z-83d671a5",
+      "idempotency_key": "REVIEW:product-6-public-multi-user-hardening:changes_requested:invite_phase0_reviewer",
+      "metadata": {
+        "reviewed_packet_sha256": "dd0a9333f8d37c424534a2eb6e5057641afdb8d354439994b73c21701fdffe12",
+        "source_plan_sha256": "504d7c7ed9b1c700ef50fef01490b54fad7a87877948af0fe094fbe0c911fd59"
+      },
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "changes_requested",
+      "summary": "真实 HTTP 双用户验收及零外呼隔离门禁须明确；收紧 OAuth 身份与最小权限并纠正路由及 execution 归属。未授权开工或发布。",
+      "target": null,
+      "task": "product-6-public-multi-user-hardening",
+      "type": "REVIEW",
+      "visible_header": "[REVIEW] id=evt-20261111T030039Z-83d671a5 task=product-6-public-multi-user-hardening actor=invite_phase0_reviewer status=changes_requested artifacts=docs/project-harness/tasks/product-6-public-multi-user-hardening/phase-0-review.md"
+    },
+    {
+      "actor": "operator",
+      "artifacts": [
+        "docs/project-harness/current/review-packet.md"
+      ],
+      "branch": null,
+      "causation_id": null,
+      "created_at": "2026-11-11T03:16:45Z",
+      "id": "evt-20261111T031645Z-3444dfea",
+      "idempotency_key": "REVIEW:product-6-public-multi-user-hardening:requested:operator",
+      "metadata": {},
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "requested",
+      "summary": "Review requested for product-6-public-multi-user-hardening",
+      "target": "invite_phase0_reviewer",
+      "task": "product-6-public-multi-user-hardening",
+      "type": "REVIEW",
+      "visible_header": "[REVIEW] id=evt-20261111T031645Z-3444dfea task=product-6-public-multi-user-hardening actor=operator target=invite_phase0_reviewer status=requested artifacts=docs/project-harness/current/review-packet.md"
+    },
+    {
+      "actor": "invite_phase0_reviewer",
+      "artifacts": [
+        "docs/project-harness/tasks/product-6-public-multi-user-hardening/phase-0-rereview.md"
+      ],
+      "branch": null,
+      "causation_id": null,
+      "created_at": "2026-11-11T03:18:13Z",
+      "id": "evt-20261111T031813Z-a3771bec",
+      "idempotency_key": "REVIEW:product-6-public-multi-user-hardening:approved:invite_phase0_reviewer",
+      "metadata": {
+        "reviewed_packet_sha256": "9a250c0f8ce8b0b38f8cfcf0d6eb556d96af706f832d610452a9522880b6fa91",
+        "source_plan_sha256": "67b607c7a74e644ea3e356b9479ecfca0d75520ad3a566f472bfef64287738a8"
+      },
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "approved",
+      "summary": "连续复审：真实 HTTP 双用户、隔离零外呼、最小 OAuth 和实际路由/owner 四项设计问题均已闭环；不授予开工或发布权限。",
+      "target": null,
+      "task": "product-6-public-multi-user-hardening",
+      "type": "REVIEW",
+      "visible_header": "[REVIEW] id=evt-20261111T031813Z-a3771bec task=product-6-public-multi-user-hardening actor=invite_phase0_reviewer status=approved artifacts=docs/project-harness/tasks/product-6-public-multi-user-hardening/phase-0-rereview.md"
+    },
+    {
+      "actor": "antigravity-operator",
+      "artifacts": [
+        "docs/project-harness/tasks/product-6-public-multi-user-hardening/plan.md"
+      ],
+      "branch": "codex/product-6-public-multi-user-hardening",
+      "causation_id": null,
+      "created_at": "2026-12-04T09:19:04Z",
+      "id": "evt-20261204T091904Z-2d63bd30",
+      "idempotency_key": "ACCEPT:product-6-public-multi-user-hardening:running:antigravity-operator",
+      "metadata": {
+        "force_reason": null,
+        "session": "op-multi-user-slice1"
+      },
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "running",
+      "summary": "antigravity-operator started product-6-public-multi-user-hardening",
+      "target": "antigravity-operator",
+      "task": "product-6-public-multi-user-hardening",
+      "type": "ACCEPT",
+      "visible_header": "[ACCEPT] id=evt-20261204T091904Z-2d63bd30 task=product-6-public-multi-user-hardening actor=antigravity-operator target=antigravity-operator status=running branch=codex/product-6-public-multi-user-hardening artifacts=docs/project-harness/tasks/product-6-public-multi-user-hardening/plan.md"
+    },
+    {
+      "actor": "antigravity-operator",
+      "artifacts": [],
+      "branch": null,
+      "causation_id": null,
+      "created_at": "2026-12-05T05:52:58Z",
+      "id": "evt-20261205T055258Z-4ca36842",
+      "idempotency_key": "RELEASE:product-6-public-multi-user-hardening:released:antigravity-operator",
+      "metadata": {
+        "force_reason": null
+      },
+      "parent": null,
+      "pr": null,
+      "publish_status": "local_only",
+      "schema_version": 1,
+      "status": "released",
+      "summary": "Invite-beta v1 live on https://devscope.cn (472229a, migrations 0017-0019, real OAuth login verified); releasing lease with remaining open-registration hardening tracked in verification.md.",
+      "target": null,
+      "task": "product-6-public-multi-user-hardening",
+      "type": "RELEASE",
+      "visible_header": "[RELEASE] id=evt-20261205T055258Z-4ca36842 task=product-6-public-multi-user-hardening actor=antigravity-operator status=released"
     }
   ]
 }

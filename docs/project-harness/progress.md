@@ -1,11 +1,13 @@
 # DevScope Harness 进展
 
-> 更新时间：2026-12-04（UTC）
-> 生产运行基线：PR #83（Issue #82 语义搜索分块与检索修复）已通过 run `47291104370` 部署，server HEAD 与三业务镜像（`api`/`web`/`worker`）均为 `4a3d0d756f6317844059dd93cd282b8169b2b957`（`:rollback` 锚点 `791ebab9fd68f0e6866631d6450edec78134e660`）；无数据库迁移
+> 更新时间：2026-12-05（UTC）
+> 生产运行基线：邀请制多用户内测（`API_AUTH_MODE=invite-beta` / `WORKER_AUTH_MODE=invite-beta`）已上线，server HEAD 与三业务镜像（`api`/`web`/`worker`）均为 `472229a6443ce57855b8bbc763b7acc56fce8b86`（`:rollback` 锚点 `4a3d0d756f6317844059dd93cd282b8169b2b957`）；已显式应用 `0017`–`0019` 迁移（`20` 条）
 > 部署形态：Standalone
-> 当前状态：生产仍是单用户 HTTPS 私有版（Issue #82 已上线验收关闭）；邀请制多用户内测（`product-6-public-multi-user-hardening`）已完成 Phase 0 独立复审并在 Issue #85 登记认领，正在隔离分支推进 Phase 1 第一切片实现。历史 dogfood 状态以对应 GitHub Issue/回执为准。
+> 当前状态：生产已平滑切换为 **invite-only 多用户内测版**（GitHub OAuth + opaque Session/CSRF + 一次性邀请 + `DEVSCOPE_TOKEN` PAT + `user`/`system` Worker 隔离，`www.devscope.cn` 308 归拢至 `devscope.cn`，Nginx Basic Auth 已切为 `auth_basic off;`）；真人浏览器 OAuth 登录与密文凭据落库已实测通过。自助账号删除/导出、线上第二账号实测及公开注册前运维演练仍未启动。历史 dogfood 状态以对应 GitHub Issue/回执为准。
 
 ## 当前状态
+
+2026-12-05（UTC）：完成邀请制多用户内测 v1 全链实现与生产平滑切流。6 个切片/配置 PR（#86、#88、#90、#92、#94、#95）全部首次绿灯合入 `main @ 472229a6443ce57855b8bbc763b7acc56fce8b86`。经受控本地镜像归档与 `SHA256SUMS` + `git bundle` 上传生产机，完成迁移前自定义逻辑备份（`pre-migration-20261205-132442.dump`，30 MB / 28 表可读）与 `0017`–`0019` 迁移（20 条迁移、9 张新表、29 条既有 `jobs` 回填），原子将既有 `users.id = 1`（172 条关注仓库）认领绑定至 `baisiqi6`（`170524062`）并升为 `admin`。先以 `invite-beta` 重建 `api`/`worker`/`web` 确认匿名 `401`/`403` 严格鉴权生效，再将 `devscope-auth.conf` 切为 `auth_basic off;`（保留 `.devscope.htpasswd` 与备份）并重载 `devscope-nginx`/`devscope-https`。外网 HTTPS 7 项冒烟与真人 `baisiqi6` GitHub OAuth 登录全部通过（`sessions.id = 1`、`github_credentials.id = 1` 密文落库、25 分钟零报错）；详细证据与未启动项见 [verification](tasks/product-6-public-multi-user-hardening/verification.md)。
 
 2026-12-04（UTC）：PR #83（`4a3d0d756f6317844059dd93cd282b8169b2b957`）通过本地四门禁、OMP `glm-5.4` 异构只读审查 `APPROVE` 与 required `quality`/`integration` 后合入 `main`，并经受控部署 run `47291104370` 无迁移上线。服务器 HEAD、三业务镜像 revision 与目标 SHA 一致，`:rollback` 保留 `791ebab9`，`devscope-postgres`/`devscope-nginx`/`devscope-https` 未重建且健康；内部与公网 HTTPS 401/200 访问控制复核通过。随后经官方 API 受控串行重切并重向量化全部 170 个活跃正式仓库（总 chunks 由 138,123 降至 4,259，瘦身 96.92%），按 Issue #82 同口径复测全部 170 仓 1,589 条 Top-10 命中达成 0 空块、0 微碎块、170/170 干净，Issue #82 已关闭。
 
@@ -73,6 +75,7 @@ server/images revision 一致、正文表/claim 列/约束存在、认证 health
 | AI Provider     | 默认分析模型切换为 MiniMax M3，durable/SSE canary 与 DeepSeek 回滚演练完成        | [verification](tasks/platform-ai-7-minimax-m3-default/verification.md)                     |
 | 外部资源工作区 | Web 外部资源工作区、独立分组、分页/密度切换与正文异步采集/状态读取已部署；全文检索、embedding 和多用户仍未进入范围 | [product-11 plan](tasks/product-11-external-resource-content-ingestion/plan.md) |
 | Dogfood 五项整改 | 分组摘要、许可证语义、仓库生命周期、Agent 分组操作面与 HN enrichment 已部署并完成只读复核；等待真实写入/采集样本 | [verification](tasks/dogfood-2026-08-remediation/verification.md) |
+| 邀请制多用户内测 v1 | GitHub OAuth/Session/CSRF、一次性邀请、`DEVSCOPE_TOKEN` PAT、全路由租户隔离、`user`/`system` Worker 拆分与加密凭据已部署上线（`472229a`、`0017`–`0019`）并完成真人登录验收；自助删除/导出与公开注册演练留待后续 | [verification](tasks/product-6-public-multi-user-hardening/verification.md) |
 
 ## 当前生产基线
 
@@ -102,7 +105,7 @@ server/images revision 一致、正文表/claim 列/约束存在、认证 health
 - Issue #54 已完成；后续 dogfood 可通过树状分组 UI/API/CLI/MCP 验证真实
   创建、移动、聚合与排序体验；
 - 外部资源工作区与正文采集模块已通过 PR/CI、隔离 PostgreSQL 验证和生产 `0014`–`0016` 迁移部署；文章、论文和网站仍与 GitHub 仓库分别管理；
-- `product-6-public-multi-user-hardening` 尚未开工；按 [第一切片](tasks/product-6-public-multi-user-hardening/plan.md#第一切片独立身份与双用户仓库关联待开工) 完成用户方案确认和远端协作认领后，先验证两个合成账号，不接入真实用户；
+- `product-6-public-multi-user-hardening` 的**邀请制多用户内测 v1**（PR #86/#88/#90/#92/#94/#95）已于 2026-12-05 上线生产（`472229a`、`0017`–`0019`）并通过外网 HTTPS 冒烟与管理员 `baisiqi6` 真人登录验收，详见 [verification](tasks/product-6-public-multi-user-hardening/verification.md)；该 item 租约已规范释放，自助账号删除/导出、线上第二用户实测及公开注册前运维演练仍留在后续范围，待需要扩大开放范围时再按计划推进；
 - 持久 dogfood 产品反馈自 2026-09-29 起直接创建带 `dogfood` label 的 GitHub Issue（未关闭项见 #72–#76）；[dogfood-observations.md](dogfood-observations.md) 已归档停用，仅保留历史证据；
 - 自动部署的成功证据与回滚 revision 已写入 [operations-8 verification](tasks/operations-8-proxy-independent-deploy/verification.md)；后续性能优化不得恢复服务器侧 `git pull/docker pull`。
 

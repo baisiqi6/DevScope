@@ -1,7 +1,7 @@
 {
   "project": "devscope",
   "harness_root": "docs/project-harness",
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-05",
   "items": [
     {
       "id": "data-correctness-1a-release-id-bigint",
@@ -266,11 +266,11 @@
     {
       "id": "product-6-public-multi-user-hardening",
       "title": "公开多用户产品加固",
-      "status": "doing",
+      "status": "todo",
       "priority": "p2",
-      "owner": "antigravity-operator",
-      "selected_in_session": "op-multi-user-slice1",
-      "updated_at": "2026-12-04",
+      "owner": null,
+      "selected_in_session": null,
+      "updated_at": "2026-12-05",
       "dependencies": [
         "data-quality-5-postgres-integration-gates",
         "data-architecture-3c-technology-stack-legacy-cleanup"
@@ -278,11 +278,11 @@
       "blocked_by": [],
       "blocked_reason": "",
       "acceptance": "在明确公开产品决策后，完成真实会话身份、全路由授权、多用户迁移演练、配额限流、审计与生产可观测性；在此之前不得公开访问。",
-      "verification": "",
-      "handoff": "范围决策前不得启动；当前 publicProcedure 不是应用鉴权。",
+      "verification": "2026-12-05 邀请制多用户内测 v1 已上线生产（PR #86/#88/#90/#92/#94/#95 合入 main@472229a，0017-0019 迁移与备份校验通过，users.id=1 绑定 baisiqi6/170524062 为 admin，API/Worker 切入 invite-beta 且 Basic Auth 切为 auth_basic off;，外网 HTTPS 7 项冒烟与真人 GitHub OAuth 登录验证通过）；详见 docs/project-harness/tasks/product-6-public-multi-user-hardening/verification.md",
+      "handoff": "邀请制多用户内测 v1 已稳定运行于 https://devscope.cn；后续如需扩展至公开自由注册，另起切片完成自助账号删除/导出（deletion_requests/retention_holds/tombstone）、线上第二真实账号隔离复核与 Phase 4/5 告警/演练。",
       "workflow": {
-        "status": "running",
-        "updated_at": "2026-12-04",
+        "status": "released",
+        "updated_at": "2026-12-05",
         "branch": "codex/product-6-public-multi-user-hardening"
       },
       "review": {
@@ -307,7 +307,8 @@
         "session": "op-multi-user-slice1",
         "acquired_at": "2026-12-04T09:19:04Z",
         "expires_at": "2026-12-04T11:19:04Z",
-        "ttl_minutes": 120
+        "ttl_minutes": 120,
+        "released_at": "2026-12-05T05:52:58Z"
       }
     },
     {

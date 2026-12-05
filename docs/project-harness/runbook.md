@@ -217,7 +217,7 @@ node apps/cli/dist/index.js health
 node apps/mcp/dist/index.js
 ```
 
-本地 API 默认不需要认证。调用受 Nginx Basic Auth 保护的环境时，通过进程环境设置 `DEVSCOPE_BASE_URL`、`DEVSCOPE_USERNAME` 和 `DEVSCOPE_PASSWORD`。不要把密码写进命令参数或提交到仓库。完整命令和 MCP 配置见 [Agent 调用接口](../AGENT_INTERFACES.md)。
+本地 API（默认 `single-user`）不需要认证。调用生产 `invite-beta` 环境（`https://devscope.cn`）时，通过进程环境设置 `DEVSCOPE_BASE_URL` 与在 `/settings` 生成的 `DEVSCOPE_TOKEN`（`dsk_...`）；调用仍使用 Nginx Basic Auth 保护的 `single-user` 环境时，成对设置 `DEVSCOPE_USERNAME` 和 `DEVSCOPE_PASSWORD`（二者不可混用）。不要把令牌或密码写进命令参数或提交到仓库。完整命令和 MCP 配置见 [Agent 调用接口](../AGENT_INTERFACES.md)。
 
 ## 独立 CLI Skills
 
@@ -412,10 +412,10 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 仓库内的 `nginx/conf.d/default.conf` 只维护 DevScope 通用代理，并通过通配符加载以下服务器专属片段：
 
 - `nginx/conf.d/server-local/shared-routes*.conf`：同机其他应用的 location 和 upstream；
-- `nginx/conf.d/server-local/devscope-auth*.conf`：DevScope location 共用的访问控制；
-- `nginx/conf.d/server-local/.devscope.htpasswd`：Basic Auth 密码哈希。
+- `nginx/conf.d/server-local/devscope-auth*.conf`：DevScope location 共用的访问控制（`single-user` 时启用 Basic Auth；生产 `invite-beta` 时改为 `auth_basic off;`，**不得删除文件**，否则 `nginx -t` 失败）；
+- `nginx/conf.d/server-local/.devscope.htpasswd`：Basic Auth 密码哈希（`invite-beta` 下保留供回滚）。
 
-`server-local/` 已被 Git 忽略，但仍会被现有 Nginx 目录挂载读取。生产主机负责备份这些文件；部署不得删除、覆盖或提交它们。修改后只允许先执行 `nginx -t`，成功后再 reload。
+`server-local/` 已被 Git 忽略，但仍会被现有 Nginx 目录挂载读取。生产主机负责备份这些文件；部署不得删除、覆盖或提交它们。修改后只允许先执行 `nginx -t`，成功后再 reload。若变更单文件挂载的 `nginx/https/nginx.conf`，`nginx -s reload` 看不到新 inode，须用 `docker-compose.https.yml` 重建 `devscope-https`（不触碰共享 `devscope-nginx`）。
 
 ### 独立 HTTPS 入口与续期
 
