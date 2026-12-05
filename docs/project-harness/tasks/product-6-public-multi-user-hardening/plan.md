@@ -3,17 +3,15 @@
 ## Item
 
 - Checklist item：`product-6-public-multi-user-hardening`
-- 本轮工作：Phase 0 复核与第一切片准备；是否已启动以 Harness 状态为准。
+- 本轮工作：邀请制多用户内测 v1 已完成实现并切流上线生产（2026-12-05，`472229a`、`0017`–`0019`）；后续开放注册前的删除/导出与运维演练待立项。
 - 风险模式：`high-risk`
 - 依赖：`data-quality-5-postgres-integration-gates`、`data-architecture-3c-technology-stack-legacy-cleanup`
 
 ## 当前结论
 
-DevScope 当前仍是单用户私有服务。`publicProcedure` 不是鉴权；当前用户解析器、Nginx Basic Auth、HTTP 隧道和回环绑定只能作为私有访问保护，不能直接升级为公开多用户方案。
+DevScope 生产环境（`https://devscope.cn`）已于 2026-12-05 切换至**邀请制多用户内测模式（`API_AUTH_MODE=invite-beta` / `WORKER_AUTH_MODE=invite-beta`）**，不再依赖外层 Nginx Basic Auth 作为多用户鉴权（`devscope-auth.conf` 已切为 `auth_basic off;`，`.devscope.htpasswd` 留作回滚备份）。本地开发与未显式配置 `invite-beta` 的实例仍默认运行 `single-user` 模式；任何情况下仍不得把 `publicProcedure` 误认为可匿名公开访问。
 
-在开始任何 schema、路由或部署修改前，仍须由产品负责人明确确认对应阶段的运营和执行边界，并通过独立计划审查。邀请制、GitHub OAuth 身份、无计费、会话/PAT 方案和本计划的数据生命周期默认值已经冻结，不能在 Phase 1 实现时临时改写。本轮复核不启动实现，不变更生产配置。
-
-在 Phase 0 通过独立 review、实现范围获确认及 GitHub 协作认领前，不扩大现网访问范围、不改应用路由或 schema。任何本地试验结果都不授权接入真实用户。
+已完成并上线验证的范围见 [verification.md](verification.md)（PR #86/#88/#90/#92/#94/#95、迁移 `0017`–`0019`、管理员认领 `users.id = 1 → baisiqi6`、外网 HTTPS 冒烟与真人 OAuth 登录）。**尚未实施的范围**（自助账号删除/导出、线上第二用户实测、公开注册前告警面板与演练）保持诚实未完成状态，扩大到公开自由注册前仍须补齐。
 
 ## 已确认产品决策（2026-08-29）
 
@@ -237,4 +235,7 @@ Worker 的 discovery 分支必须按 `principalKind/source` 分流：`system:sch
 
 ## 当前下一步
 
-先完成本轮 Phase 0 的独立复核和本地第一切片开工确认。然后按既有 GitHub 协作流程登记认领，进入隔离实现。真实 OAuth 应用注册、生产迁移、生产部署和发出真实邀请均不在本轮授权内。
+邀请制多用户内测 v1 已上线生产并释放当前会话租约（详细实测回执见 [verification.md](verification.md)）。后续按实际产品节奏推进：
+
+1. 在 `/settings` 生成首条邀请链接并邀请第二位真实内测用户，完成线上双用户隔离实测；
+2. 如需扩展为更广公开多用户产品，再另行启动自助账号删除/数据导出（`deletion_requests` / `retention_holds` / 30 天 tombstone）以及 Phase 4/5 告警与备份/密钥轮换演练。
