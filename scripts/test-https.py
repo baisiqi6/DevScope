@@ -336,11 +336,12 @@ class DockerTests(unittest.TestCase):
             for tls in [False, True]:
                 self.assert_status(path, 401, tls=tls)
                 self.assert_status(path, 401, tls=tls, auth="wrong")
-        for host in ["devscope.cn", "www.devscope.cn"]:
-            for path, port in [("/", 3000), ("/_next/static/test.js", 3000), ("/api/health", 3100), ("/trpc/health", 3100)]:
-                body, _ = self.assert_status(path, 200, tls=True, host=host, auth=self.password,
-                                             headers={"X-Forwarded-Proto": "http"})
-                self.assertEqual(json.loads(body), {"port": port, "path": path, "proto": "https", "host": host})
+        for path, port in [("/", 3000), ("/_next/static/test.js", 3000), ("/api/health", 3100), ("/trpc/health", 3100)]:
+            body, _ = self.assert_status(path, 200, tls=True, host="devscope.cn", auth=self.password,
+                                         headers={"X-Forwarded-Proto": "http"})
+            self.assertEqual(json.loads(body), {"port": port, "path": path, "proto": "https", "host": "devscope.cn"})
+            _, headers = self.assert_status(path + "?from=www", 308, tls=True, host="www.devscope.cn")
+            self.assertEqual(headers["Location"], f"https://devscope.cn{path}?from=www")
         body, _ = self.assert_status("/trpc/health", 200, auth=self.password)
         self.assertEqual(json.loads(body)["proto"], "http")
 
