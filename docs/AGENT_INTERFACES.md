@@ -48,6 +48,23 @@ export DEVSCOPE_PASSWORD='your-password'
 
 ## CLI
 
+### 从 GitHub Releases 安装
+
+使用 Node.js 20 或更新版本，通过一条命令全局安装 `devscope` 和 `devscope-mcp`。安装无需 npm 账号，也无需 clone 源码。
+
+```bash
+npm install -g https://github.com/baisiqi6/DevScope/releases/latest/download/devscope-agent.tgz
+```
+
+在 DevScope 的 Web `/settings` 生成个人访问令牌后，配置 CLI 并检查连接。
+
+```bash
+export DEVSCOPE_BASE_URL=https://devscope.cn
+export DEVSCOPE_TOKEN='dsk_your_personal_access_token'
+devscope --version
+devscope health
+```
+
 ### 本地运行
 
 ```bash
@@ -128,6 +145,26 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 `group update` 至少传入一个可更新字段（`--name`、`--description`、`--color` 或 `--icon`）。
 
 ## MCP Server
+
+### GitHub Releases 安装后的配置
+
+全局安装后，在 MCP Host 中配置 stdio Server。示例中的 `DEVSCOPE_TOKEN` 使用 Web `/settings` 生成的个人访问令牌。
+
+```json
+{
+  "mcpServers": {
+    "devscope": {
+      "command": "devscope-mcp",
+      "env": {
+        "DEVSCOPE_BASE_URL": "https://devscope.cn",
+        "DEVSCOPE_TOKEN": "dsk_your_personal_access_token"
+      }
+    }
+  }
+}
+```
+
+如果 MCP Host 的 `PATH` 未包含 npm 全局可执行文件目录，可将 `command` 设为 `devscope-mcp` 的绝对路径。
 
 ### 工具列表
 

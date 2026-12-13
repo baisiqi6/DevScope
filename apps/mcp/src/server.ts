@@ -9,8 +9,11 @@ import {
   updateExternalResourceInputSchema,
 } from "@devscope/shared";
 
+declare const __DEVSCOPE_AGENT_VERSION__: string;
+
 export const MCP_SERVER_NAME = "devscope";
-export const MCP_SERVER_VERSION = "0.0.1";
+export const MCP_SERVER_VERSION =
+  typeof __DEVSCOPE_AGENT_VERSION__ === "undefined" ? "0.0.1" : __DEVSCOPE_AGENT_VERSION__;
 
 const readOnlyAnnotations: ToolAnnotations = {
   readOnlyHint: true,
