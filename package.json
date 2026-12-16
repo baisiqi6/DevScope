@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "build": "turbo run build",
+    "agent:pack": "node scripts/pack-agent-release.mjs",
+    "agent:smoke": "node scripts/test-agent-release.mjs",
     "dev": "turbo run dev",
     "dev:clean": "node scripts/kill-ports.js && turbo run dev",
     "lint": "turbo run lint",

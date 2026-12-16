@@ -5,7 +5,10 @@ import {
 } from '@devscope/client';
 import { externalResourceTypeSchema, groupColorEnum } from '@devscope/shared';
 
-export const CLI_VERSION = '0.0.1';
+declare const __DEVSCOPE_AGENT_VERSION__: string;
+
+export const CLI_VERSION =
+  typeof __DEVSCOPE_AGENT_VERSION__ === 'undefined' ? '0.0.1' : __DEVSCOPE_AGENT_VERSION__;
 
 const HELP_TEXT = `DevScope CLI
 

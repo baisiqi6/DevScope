@@ -1,0 +1,122 @@
+name: Release DevScope Agent
+
+on:
+  push:
+    tags: ["agent-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Agent version (x.y.z or x.y.z-prerelease)"
+        type: string
+        required: true
+      prerelease:
+        description: "Mark as a prerelease"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          version="$INPUT_VERSION"
+          prerelease="$INPUT_PRERELEASE"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version="${GITHUB_REF_NAME#agent-v}"
+            prerelease=false
+            if [[ "$version" == *-* ]]; then
+              prerelease=true
+            fi
+          fi
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected version x.y.z or x.y.z-prerelease"
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "tag=agent-v$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Pack and smoke test
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          node scripts/pack-agent-release.mjs --version "$VERSION" --out-dir .artifacts/agent-release
+          node scripts/test-agent-release.mjs --tarball .artifacts/agent-release/devscope-agent.tgz --expected-version "$VERSION"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Existing assets were preserved."
+            exit 1
+          fi
+
+          commit="$(git rev-parse HEAD)"
+          tag_ref="refs/tags/$TAG"
+          remote_refs="$(git ls-remote origin "$tag_ref" "$tag_ref^{}")"
+          tag_commit="$(awk '$2 ~ /\^\{\}$/ { peeled = $1; next }
+            { direct = $1 } END { print (peeled ? peeled : direct) }' <<< "$remote_refs")"
+
+          if [[ -n "$tag_commit" ]]; then
+            if [[ "$tag_commit" != "$commit" ]]; then
+              echo "::error::Tag $TAG points to $tag_commit, but the package was built from $commit"
+              exit 1
+            fi
+            flags=(--verify-tag)
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            flags=(--target "$commit")
+          else
+            echo "::error::Tag $TAG is missing from origin"
+            exit 1
+          fi
+          if [[ "$PRERELEASE" == true ]]; then
+            flags+=(--prerelease)
+          fi
+
+          gh release create "$TAG" .artifacts/agent-release/devscope-agent.tgz \
+            --repo "$GITHUB_REPOSITORY" --title "DevScope Agent $TAG" --generate-notes "${flags[@]}"
