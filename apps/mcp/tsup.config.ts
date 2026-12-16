@@ -1,13 +1,25 @@
 import { defineConfig } from "tsup";
 
-export default defineConfig({
-  entry: ["src/index.ts"],
-  format: ["esm"],
-  dts: false,
+const common = {
+  format: "esm" as const,
   splitting: false,
   sourcemap: true,
-  clean: true,
   minify: false,
   target: "node20",
-  banner: { js: "#!/usr/bin/env node" },
-});
+};
+
+export default defineConfig([
+  {
+    ...common,
+    entry: ["src/index.ts"],
+    dts: false,
+    clean: true,
+    banner: { js: "#!/usr/bin/env node" },
+  },
+  {
+    ...common,
+    entry: ["src/server.ts"],
+    dts: true,
+    clean: false,
+  },
+]);

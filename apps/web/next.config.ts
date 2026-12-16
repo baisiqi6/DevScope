@@ -36,6 +36,10 @@ const nextConfig: NextConfig = {
         source: "/api/auth/:path*",
         destination: `${apiTarget}/api/auth/:path*`,
       },
+      {
+        source: "/mcp",
+        destination: `${apiTarget}/mcp`,
+      },
     ];
   },
 };

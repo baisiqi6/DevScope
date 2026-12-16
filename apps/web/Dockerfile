@@ -8,8 +8,10 @@ WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml turbo.json pnpm-lock.yaml ./
 COPY apps/api/package.json ./apps/api/
+COPY apps/mcp/package.json ./apps/mcp/
 COPY apps/web/package.json ./apps/web/
 COPY packages/ai/package.json ./packages/ai/
+COPY packages/client/package.json ./packages/client/
 COPY packages/db/package.json ./packages/db/
 COPY packages/shared/package.json ./packages/shared/
 

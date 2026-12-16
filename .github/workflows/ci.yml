@@ -83,8 +83,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build internal packages (依赖闭包 shared→ai→db)
-        run: pnpm turbo run build --filter=@devscope/db...
+      - name: Build internal packages (依赖闭包 shared→ai→db + client→mcp)
+        run: pnpm turbo run build --filter=@devscope/db... --filter=@devscope/mcp...
 
       - name: Real PostgreSQL integration gates
         run: pnpm test:integration
