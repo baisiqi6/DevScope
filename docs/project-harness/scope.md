@@ -4,68 +4,62 @@
 
 ## 项目目标
 
-DevScope 是仍在使用的单用户私有开源生态分析平台，面向技术投资人和独立开发者，集中处理 GitHub 仓库采集、关注与分组、健康分析、趋势发现、关系图谱和语义搜索。
+DevScope 是面向技术投资人和独立开发者的开源生态分析平台，集中处理 GitHub 仓库采集、关注与分组、外部资源收藏、健康分析、趋势发现、关系图谱和语义搜索。
 
-当前目标是先保持单用户私有版可靠运行，修复已经由源码与生产证据确认的数据正确性风险，再逐步评估公开多用户产品。规划能力不得描述为已经实现。
+当前生产以**邀请制多用户内测（`invite-beta`）**稳定运行（GitHub OAuth、服务端 opaque Session/CSRF、一次性邀请码、`DEVSCOPE_TOKEN` PAT、用户级加密 GitHub 凭据与 `user`/`system` Worker 隔离），并向人类与 AI Agent 提供 Web、CLI、stdio MCP 与托管无状态 Remote MCP（`POST /mcp`）。公开自由注册前的剩余加固事项在 GitHub Issue #99 跟踪；规划能力不得描述为已经实现。
 
 ## 当前范围
 
-- 维护现有 Web、API、Worker、CLI、MCP 和 CLI Skills；
-- 保持 GitHub Trending 与 DevScope 发现榜两条独立管线；
-- 完成数据身份、Release ID、采集原子性、技术栈实体、deps.dev 缓存和 PostgreSQL 集成测试整改；
-- 通过 DevScope MCP 持续 dogfood 仓库采集、分组、备注、搜索和分析；
-- 为未来多用户隔离保留明确 `userId` 边界。
+- 维护现有 Web、API、Worker、Client、CLI、MCP（stdio + 托管 Remote MCP `POST /mcp`）与 CLI Skills；
+- 维护 GitHub Releases 自包含 Agent 工具包（`devscope` CLI + `devscope-mcp`）的打包与分发；
+- 保持 GitHub Trending 与 DevScope 发现榜两条独立管线，并维持 `user` / `system` 后台任务与共享发现表边界；
+- 严格执行 `invite-beta` 多用户租户隔离、PAT `read|write` scope、限流与审计；
+- 通过本仓库 GitHub Issues（`dogfood` label）持续收集和验证真实使用反馈。
 
 ## 非目标
 
-- 当前不把 `publicProcedure` 解释为公共匿名访问或完整鉴权；
-- 当前不开放公共多用户服务；
+- 不把本地开发默认 `single-user` 模式的 `publicProcedure` 解释为公共匿名访问或公开鉴权；
+- 当前不开放无邀请的公开自由注册（自助账号删除/数据导出、告警演练等见 Issue #99）；
 - 不引入 CQRS、事件溯源、图数据库、第二套任务队列、通用 Repository 框架或插件系统；
-- 不因为建立 Harness 就接入 Coordinate、MultiNexus executor 或 Discord/KOOK bridge；
-- 不让 dogfood 会话绕过 API/MCP 直接修改 PostgreSQL；
-- 不在没有独立授权时执行生产迁移、部署、删除、push 或公开发布。
+- 不因为使用 Harness 就接入 Coordinate、MultiNexus executor 或 Discord/KOOK bridge；
+- 不让 dogfood 或常规维护会话绕过 API/MCP 直接修改 PostgreSQL；
+- 不在没有独立授权时执行生产迁移、部署、删除、push、merge 或公开发布。
 
-## 部署形态
+## 部署形态（EXharness `github-first`）
 
-- Harness profile：`standalone`；
-- 风险模式：数据整改任务使用 `high-risk`；普通小修仍按 `ordinary` 处理；
-- EXharness skill 是协议与通用运行逻辑的唯一实现；本目录只保存 DevScope 实例状态，不复制第二套通用脚本；
-- 当前只有一个代码写入主线，不启用跨主机 coordinator；
-- `events.jsonl` 只保存本地关键事件，不是可靠消息总线；
-- 当出现 durable job/lease/receipt、多个并行写入者或跨主机托管执行需求时，再评估 Coordinate 和 MultiNexus。
+- **Harness profile**：`github-first`（以本仓库 GitHub Issues / PRs 为任务权威，停止维护本地 `harness-checklist.json`、`events.jsonl`、`current/*`、历史 `tasks/` 与 `scripts/harness/`；旧账本完整保存在 Git 历史退役基线 `2611428`）；
+- **风险模式**：普通可逆改动按 `ordinary` 轻量执行；生产迁移、部署、删除、身份权限与 secret 边界等变更按 `high-risk` 执行，在 Issue/PR 留存独立方案、备份/回滚、独立审查与执行回执；
+- **私有恢复材料**：含生产环境/凭据上下文的回滚单、本机备份与大体积日志不入产品 Git，统一留存在本机私有目录 `$MYHARNESS_ROOT/projects/devscope/recovery/`（按保留窗口管理），不在该目录维护平行任务账本；
+- **单主线隔离开发**：每个改动使用独立 branch / worktree，合并后按授权清理 worktree 与已合入分支。
 
 ## 文档权威映射
 
 | 文件 | 唯一职责 | 不负责 |
-|---|---|---|
+| --- | --- | --- |
 | `scope.md` | 长期目标、范围、非目标、authority 和文档导航 | 组件实现、执行进度 |
-| `architecture.md` | 当前已实现架构、目录职责、依赖和数据流 | 计划状态、操作步骤 |
-| `domain-model.md` | 数据实体、约束、已确认风险和目标设计 | 当前进度、部署操作 |
-| `harness-checklist.json` | 粗粒度 item 状态、依赖、owner、acceptance、verification | 详细设计和逐步计划 |
-| `tasks/<item-id>/plan.md` | 单个 item 的唯一执行计划 | 项目总范围、其他 item 状态 |
-| `progress.md` | 日期化基线证据、已完成摘要、当前 handoff | 稳定设计规范 |
-| `runbook.md` | 本地开发、验证、生产部署、回滚和 dogfood 操作 | 架构设计、任务状态 |
-| `dogfood-observations.md` | 历史 dogfood 观察归档（2026-09 停用，新反馈走 GitHub Issue） | 新观察登记 |
-| `../AGENT_INTERFACES.md` | CLI/MCP 命令、工具契约和连接方式 | 应用业务逻辑、生产部署 |
+| `architecture.md` | 当前已实现架构、目录职责、依赖和数据流 | 任务状态、操作步骤 |
+| `domain-model.md` | 数据实体边界、历史整改约束与多用户数据模型 | 当前进度、部署操作 |
+| `progress.md` | 生产运行基线、阶段里程碑总表、近期进展与 handoff | 稳定设计规范 |
+| `runbook.md` | 本地开发、验证、生产部署、回滚和 dogfood 流程 | 架构设计、任务状态 |
+| `../AGENT_INTERFACES.md` | CLI、stdio MCP、Remote MCP 契约与接入方式 | 应用业务逻辑、生产部署 |
 | `../../README.md` | 面向使用者的项目概览和最短启动入口 | 详细架构与工程状态 |
-| `../../AGENTS.md` | Agent 必须先读取的约束与路由 | 重复维护上述规范正文 |
+| `../../AGENTS.md` | Agent 必须先读取的协作约束与路由 | 重复维护上述规范正文 |
+| GitHub Issues / PRs | 活跃任务状态、dogfood 反馈、审查与收口记录 | 稳定架构与运行手册 |
 
 同一事实只允许一个权威正文。其他文件需要该事实时使用链接或极短摘要，不复制可独立演化的表格、步骤、状态或验收条件。若源码、运行状态与文档冲突，先以源码和实测为准，再在同一批次修正对应权威文件。
 
 ## 渐进读取顺序
 
-1. 所有任务：`scope.md` → `harness-state.json`（若存在）→ `progress.md` → `current/task_plan.md`；
+1. 所有任务：`scope.md` → `progress.md` → 当前目标 GitHub Issue / PR；
 2. 编码与架构任务：再读 `architecture.md`；
-3. 数据库任务：再读 `domain-model.md` 和当前 item plan；
-4. 本地、迁移、部署或 dogfood：再读 `runbook.md`；dogfood 产品反馈直接创建带 `dogfood` label 的 GitHub Issue，`dogfood-observations.md` 为已停用的历史归档；
+3. 数据库任务：再读 `domain-model.md`；
+4. 本地、迁移、部署或 dogfood：再读 `runbook.md`（dogfood 产品反馈直接创建带 `dogfood` label 的 GitHub Issue）；
 5. CLI/MCP 操作：只在需要时读 `../AGENT_INTERFACES.md`。
-
-不要为了“了解项目”一次性加载全部历史证据；以当前 item 的 acceptance 和 artifact locator 为边界。
 
 ## Authority 边界
 
-- 文档和 checklist 不授予生产写入、部署、删除、commit、push 或公开发布权限；
-- Worker 可以在明确的本地代码范围内实现，不能自行扩大到生产；
-- Reviewer 的 verdict 是质量证据，不是 mutation authority；
-- 生产迁移必须逐批取得明确授权并遵循 `runbook.md` 的备份、演练、验证和回滚门禁；
+- 文档与 Issue 讨论不授予生产写入、部署、删除、push、merge 或公开发布权限；
+- Worker 可以在明确的文件白名单与独立 worktree 内实现，不能自行扩大到生产；
+- Reviewer 的 verdict 是独立质量证据，不是 mutation authority；
+- 生产迁移必须逐批取得明确授权并遵循 `runbook.md` 的备份、验证和回滚门禁；
 - 凭据、生产备份、原始 provider 日志和私有数据不得进入 Git。

@@ -1,6 +1,6 @@
 # DevScope 架构
 
-本文是当前代码架构、组件职责与依赖方向的唯一事实来源，只描述已经实现的结构。项目范围与非目标见 [scope.md](scope.md)，数据实体和演进约束见 [domain-model.md](domain-model.md)，执行状态见 [harness-checklist.json](harness-checklist.json)。
+本文是当前代码架构、组件职责与依赖方向的唯一事实来源，只描述已经实现的结构。项目范围与非目标见 [scope.md](scope.md)，数据实体和演进约束见 [domain-model.md](domain-model.md)，阶段进展见 [progress.md](progress.md)，活跃任务跟踪在 GitHub Issues / PRs。
 
 ## 系统边界
 
@@ -124,8 +124,7 @@ GitHub 数据 → 数据库存储/聚合 → AI 结构化分析 → Zod 校验 �
 
 PostgreSQL 是报告的事实来源。`reports/<executionId>` 仍可生成 JSON/Markdown，
 但只作为可选导出缓存；容器文件写入失败或容器重建不会影响已入库报告的读取。
-报告列表和详情查询当前都显式按服务端解析的 `userId` 过滤。现阶段该值仍来自
-单用户上下文，未来接入会话鉴权时应替换统一的当前用户解析逻辑。
+报告列表和详情查询都显式按服务端解析的 `userId` 过滤：本地 `single-user` 来自兼容单用户上下文，生产 `invite-beta` 来自服务端已校验的 Session 或 PAT 主体。
 
 ### 持久后台任务
 
@@ -229,7 +228,7 @@ echo "vercel/next.js" \
 
 `repositories` 表示可共享的 GitHub 仓库实体；`user_watched_repositories` 表示用户与仓库的
 关联，并承载备注、star 时间和关注设置。列表、详情、搜索、分组、任务、报告和图谱都以该关联
-或显式 `userId` 作为可见性边界。当前身份来源仍是单用户解析器，不能据此宣称已完成公共多用户鉴权。
+或显式 `userId` 作为可见性边界：本地默认 `single-user` 使用单用户兼容解析器，生产 `invite-beta` 使用服务端已校验的 Session / PAT 主体与用户级加密 `github_credentials`。
 
 外部资源（文章、论文、网站）使用独立的 `external_resources`、
 `external_resource_saves`、`external_resource_groups`、`external_resource_group_members` 和
@@ -240,12 +239,12 @@ echo "vercel/next.js" \
 
 ### CLI 与 MCP
 
-`packages/client` 是面向外部调用面的稳定 facade。它通过 tRPC HTTP transport 调用 API，并使用 Zod 再次校验响应。`apps/cli` 将该 facade 映射为稳定 JSON 命令；`apps/mcp` 将同一组能力映射为 MCP tools。
+`packages/client` 是面向外部调用面的稳定 facade。它通过 tRPC HTTP transport 调用 API，并使用 Zod 再次校验响应。`apps/cli` 将该 facade 映射为稳定 JSON 命令；`apps/mcp` 导出 MCP Server，既可通过 `devscope-mcp` 以本地 stdio 运行，也由 `apps/api` 在 `POST /mcp` 以无状态 Streamable HTTP（进程内 `fastify.inject()`，复用全部 PAT 鉴权/scope/限流/审计与租户隔离）直接托管。
 
 ```text
 人类 / shell / Agent ──► devscope CLI ─┐
-                                      ├──► API Client ──► Fastify + tRPC API
-MCP Host / Agent ──────► MCP stdio ───┘
+MCP Host / Agent ──────► MCP stdio ────┼──► API Client ──► Fastify + tRPC API
+MCP Host / Agent ──────► POST /mcp ────┘    (进程内 inject，PAT-only)
 ```
 
 当前范围包含健康检查、仓库列表/详情/采集、向量化状态、语义搜索、仓库备注、健康分析，
@@ -284,9 +283,8 @@ GitHub、数据库或模型服务。
 
 Drizzle baseline 及后续显式迁移已纳入版本控制。迁移 `0004` 把历史误用 `serial` 的外键改回
 普通 `integer`，建立用户仓库真实唯一约束，并把备注/star 时间和图边回填到用户边界。
-当前已确认的仓库稳定 ID、Release ID 容量、采集原子性、技术栈节点解耦和
-deps.dev 缓存恢复约束统一维护在 [数据领域模型](domain-model.md)，实施状态只维护在
-[Harness checklist](harness-checklist.json)。
+当前已确认的仓库稳定 ID、Release ID 容量、采集原子性、技术栈节点解耦、
+deps.dev 缓存恢复与邀请制多用户数据边界统一维护在 [数据领域模型](domain-model.md)，后续演进任务跟踪在 GitHub Issues（公开注册前剩余项见 Issue #99）。
 后续 schema 变化仍必须生成、实测和审查显式迁移；公开版前还需进行多用户数据演练。
 
 ### 实验能力
@@ -302,7 +300,7 @@ deps.dev 缓存恢复约束统一维护在 [数据领域模型](domain-model.md)
 
 - Nginx 是唯一公网入口；
 - Web、API、PostgreSQL 仅绑定回环地址；
-- 私有版在应用鉴权落地前使用反向代理访问控制；
+- `single-user` 部署在应用鉴权未启用时使用反向代理访问控制；生产 `invite-beta` 由应用层 OAuth/Session/PAT 鉴权；
 - 密钥只进入服务器环境文件或密钥系统，不进入 Git；
 - 部署必须使用干净工作树、可追溯镜像和显式迁移。
 

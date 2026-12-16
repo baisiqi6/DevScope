@@ -2,7 +2,7 @@
 
 DevScope 是一个面向技术投资人和独立开发者的开源生态智能分析平台。它把 GitHub 数据采集、项目健康度分析、趋势检索、报告生成和语义搜索集中到一个单用户私有工作台中。
 
-> 当前状态：项目仍在使用，现阶段按“单用户私有版”维护。公开多用户能力尚未完成，不能把现有接口直接暴露为公共服务。
+> 当前状态：生产已以**邀请制多用户内测（`invite-beta`）**运行（GitHub OAuth、一次性邀请码、用户级加密 GitHub 凭据与 `DEVSCOPE_TOKEN` PAT），支持 Web、CLI 与零安装托管 Remote MCP（`POST /mcp`）；公开自由注册尚未开放。本地开发默认仍以 `single-user` 模式启动。
 
 ## 已实现能力
 
@@ -11,7 +11,7 @@ DevScope 是一个面向技术投资人和独立开发者的开源生态智能�
 - DeepSeek / OpenAI-compatible AI 调用
 - BGE-M3 向量嵌入与语义搜索
 - Agent 流式健康分析、PostgreSQL 报告历史与报告重开
-- 统一 API Client、`devscope` CLI 与 MCP stdio Server
+- 统一 API Client、`devscope` CLI、stdio MCP（GitHub Releases 零依赖安装包）与服务端无状态 Remote MCP（`POST /mcp`）
 - 按用户隔离的仓库关系图谱、SBOM 技术栈节点与持久重建状态
 - PostgreSQL 持久任务、独立 Worker、健康分析与 GitHub Search 技术候选池
 - 独立的 GitHub Trending 快照榜与带可解释确定性评分的 DevScope 发现榜
@@ -89,21 +89,19 @@ docs/
     scope.md              项目范围、非目标与渐进导航
     architecture.md       当前实现架构
     domain-model.md       数据模型与演进约束
-    harness-checklist.json 任务状态与验收
     progress.md           基线、进展与 handoff
     runbook.md            开发、生产、回滚与 dogfood 操作
-    dogfood-observations.md 持久 dogfood 产品观察登记册
 ```
 
-项目范围从 [Harness 导航](docs/project-harness/scope.md) 开始渐进读取；协作约束见 [AGENTS.md](AGENTS.md)。
+项目范围从 [Harness 导航](docs/project-harness/scope.md) 开始渐进读取；协作约束见 [AGENTS.md](AGENTS.md)，任务与反馈通过 GitHub Issues / PRs 跟踪。
 
 ## 当前边界与下一阶段
 
-现有 API 使用 `publicProcedure`，当前仍是单用户私有实现，不能直接暴露为公共服务。完整范围和非目标只维护在 [scope.md](docs/project-harness/scope.md)，多用户数据约束只维护在 [domain-model.md](docs/project-harness/domain-model.md)，执行状态只维护在 [harness-checklist.json](docs/project-harness/harness-checklist.json)。
+本地开发默认使用 `single-user` 兼容模式（`publicProcedure`），不适合直接裸露公网；生产运行于 `invite-beta` 邀请制多用户模式（fail-closed 路由注册表、GitHub OAuth + opaque Session/CSRF + PAT 租户隔离）。完整范围和非目标只维护在 [scope.md](docs/project-harness/scope.md)，数据约束只维护在 [domain-model.md](docs/project-harness/domain-model.md)，活跃任务与后续公开注册里程碑跟踪在 GitHub Issues（见 Issue #99）。
 
-生产环境当前必须由反向代理访问控制保护。操作方法见 [运行手册](docs/project-harness/runbook.md)。
+生产部署与反向代理边界见 [运行手册](docs/project-harness/runbook.md)。
 
-CLI 与 MCP 都只调用现有 API，不直接连接数据库或 AI Provider。命令、环境变量和 MCP 客户端配置见 [Agent 调用接口](docs/AGENT_INTERFACES.md)。
+CLI 与 MCP（含 Remote MCP `POST /mcp`）都复用现有 API 鉴权、配额与租户隔离，不直接连接数据库或 AI Provider。命令、环境变量和 MCP 客户端配置见 [Agent 调用接口](docs/AGENT_INTERFACES.md)。
 
 ## 贡献与提交
 

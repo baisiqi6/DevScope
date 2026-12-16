@@ -4,23 +4,28 @@
 
 ## 项目定位
 
-DevScope 是仍在使用的单用户私有开源生态分析平台。当前目标是先恢复可靠基线，再逐步演进到公开多用户产品。
+DevScope 是仍在使用的开源生态分析平台，当前生产以**邀请制多用户内测（`invite-beta`）**运行，面向小范围受邀用户，仍不开放公开自由注册。
 
-不要把规划能力描述为已经完成，也不要把当前 `publicProcedure` 误认为可公开访问的鉴权设计。
+不要把规划能力描述为已经完成，也不要把本地开发默认 `single-user` 模式下的 `publicProcedure` 误认为公开访问的鉴权设计。
+
+## EXharness 协作协议（`github-first`）
+
+本仓库采用 EXharness **`deployment_profile: github-first`**（遵循已安装的 `long-running-project-harness` skill，不另写一套语义）：
+
+- **任务权威**：以本仓库 GitHub Issues / PRs 为唯一任务状态、认领、评审与收口入口（含带 `dogfood` label 的产品反馈）。不再使用本地 `harnessctl`、`harness-checklist.json`、`events.jsonl`、`current/*` 或四种本地 packet；历史归档保留在 Git 历史（退役基线 commit `2611428`）。
+- **风险分级**：普通可逆改动按 `ordinary` 轻量推进，不强制建档；生产迁移、部署、删除、身份权限与 secret 边界等 `high-risk` 变更，须在 Issue/PR 留存独立方案、备份/回滚路径、独立审查、有界授权与可核验执行回执（含敏感或本机环境上下文的回执放 `$MYHARNESS_ROOT/projects/devscope/recovery/`，不入产品 Git）。
 
 ## 渐进读取
 
 项目事实从 [Harness 导航](docs/project-harness/scope.md) 开始读取：
 
-1. 所有任务先读 `scope.md`、`progress.md` 和 `current/task_plan.md`；
+1. 所有任务先读 `scope.md`、`progress.md` 与当前目标 GitHub Issue / PR；
 2. 编码任务按需读 `architecture.md`；
-3. 数据任务再读 `domain-model.md` 与对应 task plan；
-4. 本地、迁移、部署和 dogfood 操作再读 `runbook.md`；dogfood 产品反馈直接在本仓库创建 GitHub Issue（带 `dogfood` label）；`dogfood-observations.md` 已于 2026-09 归档停用，仅作历史证据，不再更新；
+3. 数据任务再读 `domain-model.md`；
+4. 本地、迁移、部署和 dogfood 操作再读 `runbook.md`；
 5. CLI/MCP 任务只在需要时读 `docs/AGENT_INTERFACES.md`。
 
-架构、数据设计、任务状态、运行步骤和接口说明分别只有上述一个事实来源。`README.md` 与本文只提供入口和强制约束，不复制可独立演进的正文。
-
-涉及 checklist、owner/lease、handoff、review、closeout 或跨会话恢复时，必须使用已安装的 `long-running-project-harness` skill 解释和更新协议状态，不另写一套 Harness 语义。
+架构、数据设计、阶段进展、运行步骤和接口说明分别只有上述一个事实来源。`README.md` 与本文只提供入口和强制约束，不复制可独立演进的正文。
 
 ## 技术、目录与开发入口
 
@@ -33,7 +38,7 @@ DevScope 是仍在使用的单用户私有开源生态分析平台。当前目�
 1. 先确认当前行为和失败条件，再做最小范围修改。
 2. 修复根因，不通过关闭类型检查、跳过测试或扩大 `any` 掩盖问题。
 3. API 输入输出使用 Zod；跨包类型优先放在 `packages/shared`。
-4. 数据访问必须为未来租户隔离预留清晰的 `userId` 边界。
+4. 所有用户数据访问必须显式遵守租户 `userId` 与凭据/主体边界，不在 `invite-beta` 中回退到全局凭据。
 5. AI 结构化输出必须经过 schema 验证，不直接信任模型文本。
 6. 后续外部工作流系统必须通过独立适配边界接入，不得破坏稳定核心路径。
 7. 不提交 `.env`、令牌、密码、生产备份或生成的认证文件。
@@ -43,13 +48,13 @@ DevScope 是仍在使用的单用户私有开源生态分析平台。当前目�
 - 修改 schema 后运行 `pnpm db:generate` 并审查迁移；
 - `pnpm db:push` 只允许用于本地开发；
 - 生产变更必须有显式迁移、备份和回滚步骤；
-- 公开多用户版前必须复核外键、唯一约束和所有按用户过滤的查询。
+- 扩大到公开自由注册前必须复核外键、唯一约束、自助删除/导出链路和所有按用户过滤的查询。
 
 ## 文档规则
 
 - 项目文档以中文为主，不维护全英文版本；
 - 只保留能指导当前开发、架构或生产操作的文档；
-- 历史提案、已完成迁移记录和包级重复 README 应删除或交由 Git 历史保存；
+- 历史提案、已完成任务过程材料和包级重复 README 应退役并交由 Git 历史保存；
 - 命令、环境变量、类型名、接口路径等精确技术标识保留英文；
 - 代码或配置变更影响使用方式时，同一批次更新相应文档。
 
