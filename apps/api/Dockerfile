@@ -8,7 +8,9 @@ WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml turbo.json pnpm-lock.yaml ./
 COPY apps/api/package.json ./apps/api/
+COPY apps/mcp/package.json ./apps/mcp/
 COPY packages/ai/package.json ./packages/ai/
+COPY packages/client/package.json ./packages/client/
 COPY packages/db/package.json ./packages/db/
 COPY packages/shared/package.json ./packages/shared/
 
@@ -25,8 +27,8 @@ RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 devscope
 RUN mkdir -p /app/reports && chown devscope:nodejs /app/reports
 
-# 复制整个 apps/api 和 packages
 COPY --from=builder /app/apps/api ./apps/api
+COPY --from=builder /app/apps/mcp ./apps/mcp
 COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json

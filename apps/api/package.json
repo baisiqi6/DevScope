@@ -17,9 +17,12 @@
   },
   "dependencies": {
     "@devscope/ai": "workspace:*",
+    "@devscope/client": "workspace:*",
     "@devscope/db": "workspace:*",
+    "@devscope/mcp": "workspace:*",
     "@devscope/shared": "workspace:*",
     "@fastify/cors": "^11.2.0",
+    "@modelcontextprotocol/sdk": "1.29.0",
     "@trpc/server": "11.13.4",
     "dotenv": "^16.6.1",
     "drizzle-orm": "^0.45.2",

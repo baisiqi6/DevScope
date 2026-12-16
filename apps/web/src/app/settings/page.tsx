@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { Copy, KeyRound, ShieldCheck, Ticket, Users } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
@@ -107,6 +107,69 @@ function ListPages({ offset, setOffset, hasNext, busy }: {
   );
 }
 
+function CopySnippet({ label, content }: { label: string; content: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="mt-2">
+      <div className="flex justify-end">
+        <Button type="button" size="sm" variant="ghost" onClick={() => void copy()}>
+          <Copy aria-hidden="true" />
+          {copied ? "已复制" : `复制${label}`}
+        </Button>
+      </div>
+      <pre className="mt-1 overflow-x-auto rounded-md bg-muted p-3 text-xs"><code>{content}</code></pre>
+    </div>
+  );
+}
+
+function AgentConnectionExamples({ secret }: { secret?: string }) {
+  const [origin, setOrigin] = useState("https://devscope.cn");
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
+  const token = secret ?? "dsk_your_personal_access_token";
+  const remote = JSON.stringify({
+    mcpServers: {
+      devscope: {
+        type: "http",
+        url: origin + "/mcp",
+        headers: { Authorization: "Bearer " + token },
+      },
+    },
+  }, null, 2);
+  const local = [
+    "npm install -g https://github.com/baisiqi6/DevScope/releases/latest/download/devscope-agent.tgz",
+    `export DEVSCOPE_BASE_URL='${origin}'`,
+    "export DEVSCOPE_TOKEN='dsk_your_personal_access_token'",
+    "devscope health",
+  ].join("\n");
+
+  return (
+    <details key={secret ? "issued" : "reference"} open={Boolean(secret)} className="rounded-md border p-4 text-sm">
+      <summary className="cursor-pointer font-medium">CLI / MCP 接入示例</summary>
+      <h3 className="mt-4 font-medium">Remote MCP（推荐，零安装）</h3>
+      <p className="mt-1 text-muted-foreground">在支持 Streamable HTTP 和自定义请求头的 MCP Host 中添加此连接。</p>
+      <CopySnippet label=" Remote MCP 配置" content={remote} />
+      <h3 className="mt-4 font-medium">GitHub Releases CLI / stdio MCP</h3>
+      <CopySnippet label=" CLI 命令" content={local} />
+      <p className="mt-2 text-muted-foreground">
+        CLI 命令默认保留令牌占位符以避免明文写入 shell 历史；使用时请替换为上方生成的令牌。使用 stdio 时，将 MCP Host 的启动命令设为 <code>devscope-mcp</code>，并向该进程传入上述环境变量。
+      </p>
+    </details>
+  );
+}
+
 function PersonalTokens() {
   const utils = trpc.useUtils();
   const tokens = trpc.personalAccessToken.list.useQuery();
@@ -193,6 +256,7 @@ function PersonalTokens() {
       </form>
       <ErrorMessage error={error} />
       {secret && <OnceSecret key={secret.id} label="令牌" value={secret.value} onDismiss={() => setSecret(null)} />}
+      <AgentConnectionExamples secret={secret?.value} />
       {tokens.data?.length ? (
         <Table>
           <TableHeader><TableRow>

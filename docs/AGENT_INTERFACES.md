@@ -146,9 +146,39 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 
 ## MCP Server
 
-### GitHub Releases 安装后的配置
+### 远程托管 MCP（零安装推荐）
 
-全局安装后，在 MCP Host 中配置 stdio Server。示例中的 `DEVSCOPE_TOKEN` 使用 Web `/settings` 生成的个人访问令牌。
+在 Web `/settings` 创建个人访问令牌，然后在支持 Streamable HTTP 和自定义请求头的 MCP Host 中添加 `https://devscope.cn/mcp`。以下为配置示例，请按 Host 格式填写 URL 和 `Authorization` 请求头。令牌优先通过 Host 的密钥配置注入。
+
+```json
+{
+  "mcpServers": {
+    "devscope": {
+      "type": "http",
+      "url": "https://devscope.cn/mcp",
+      "headers": {
+        "Authorization": "Bearer dsk_your_personal_access_token"
+      }
+    }
+  }
+}
+```
+
+远程入口使用无状态 JSON 响应，每次向 `POST /mcp` 发送请求都需携带 Bearer PAT。`read` 令牌可调用只读 API，写入需要 `write` 令牌。其他方法返回 `405` 和 `Allow: POST`。开发环境的 `single-user` 模式沿用部署侧的访问控制，API 层无需 PAT。
+
+直接发送 JSON-RPC 时，设置 `Content-Type: application/json` 和 `Accept: application/json, text/event-stream`。仅声明接受 JSON 会返回 `406`。初始化后，后续请求携带协商出的 `MCP-Protocol-Version`。[Streamable HTTP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+```bash
+curl https://devscope.cn/mcp \
+  -H "Authorization: Bearer ${DEVSCOPE_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"devscope-check","version":"1.0.0"}}}'
+```
+
+### GitHub Releases 本地安装（CLI + stdio MCP）
+
+使用 [GitHub Releases 安装命令](#从-github-releases-安装) 安装 `devscope` 与 `devscope-mcp`，然后在 MCP Host 中配置 stdio Server。将 Web `/settings` 生成的个人访问令牌通过 `DEVSCOPE_TOKEN` 传给该进程。
 
 ```json
 {
@@ -179,7 +209,7 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 | `devscope_delete_repository`           | 破坏性写入 | 需 `confirm=true` 的永久删除     |
 | `devscope_collect_repository`          | 写入/外部 | 采集 GitHub 数据并写入数据库     |
 | `devscope_get_embedding_status`        | 只读      | 查询向量化进度                   |
-| `devscope_semantic_search`             | 只读      | 搜索仓库内容，可生成 AI 回答     |
+| `devscope_semantic_search`             | AI 查询（需 `write` 令牌） | 搜索仓库内容，可生成 AI 回答     |
 | `devscope_list_groups`                 | 只读      | 列出当前用户的仓库分组           |
 | `devscope_get_group_tree`              | 只读      | 读取单父级分组树与聚合计数       |
 | `devscope_update_repo_note`            | 写入      | 更新仓库备注                     |
@@ -228,7 +258,7 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 }
 ```
 
-连接受保护环境时由 MCP Host 安全注入 `DEVSCOPE_USERNAME` 与 `DEVSCOPE_PASSWORD`。MCP 使用 stdio 传输，stdout 只能承载协议消息；启动失败信息写入 stderr。
+连接 `invite-beta` 环境时由 MCP Host 注入 `DEVSCOPE_TOKEN`，连接传统 Basic Auth 环境时注入 `DEVSCOPE_USERNAME` 与 `DEVSCOPE_PASSWORD`。本地 stdio 进程的 stdout 只承载协议消息，启动失败信息写入 stderr。
 
 ## 开发与验证
 

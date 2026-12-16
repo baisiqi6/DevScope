@@ -20,6 +20,7 @@ import {
 import type { Context, RotatedSession } from "./context";
 import { appRouter } from "./router";
 import { registerDocsRoute } from "./docs";
+import { registerRemoteMcpRoute } from "./routes/mcp";
 import { registerAgentWorkflowSSE } from "./routes/sse/agent-workflow";
 import { registerReportsRoutes } from "./routes/reports";
 import { registerWorkflowStatusRoute } from "./routes/workflow-status";
@@ -439,6 +440,7 @@ export function buildApiApp(options: ApiAppOptions): FastifyInstance {
     const handler = createSingleUserTRPCHandler(options.db);
     app.all("/trpc/:path", handler);
     app.all("/api/trpc/:path", handler);
+    registerRemoteMcpRoute(app);
 
     void app.register(cors, {
       origin: "*",
@@ -493,6 +495,7 @@ export function buildApiApp(options: ApiAppOptions): FastifyInstance {
   });
   registerAuthRoutes(app, config);
   registerInviteBetaTRPC(app, config, rateLimiter);
+  registerRemoteMcpRoute(app, config);
   void app.register(async (server) => {
     await registerAgentWorkflowSSE(server, { inviteBeta: config, rateLimiter });
     await registerReportsRoutes(server, { inviteBeta: config });
