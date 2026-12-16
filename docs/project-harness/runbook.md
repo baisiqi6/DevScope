@@ -1,6 +1,6 @@
 # DevScope 运行手册
 
-本文是本地开发、验证、生产部署、回滚和 dogfood 反馈处理的唯一操作来源。架构边界见 [architecture.md](architecture.md)，任务状态见 [harness-checklist.json](harness-checklist.json)。
+本文是本地开发、验证、生产部署、回滚和 dogfood 反馈处理的唯一操作来源。架构边界见 [architecture.md](architecture.md)，活跃任务状态跟踪在 GitHub Issues / PRs。
 
 以下各节先说明本地开发，随后说明生产运行；命令和门禁变化必须在同一批次更新本文。
 
@@ -307,13 +307,13 @@ provider 差异由 `packages/ai/src/request-builder.ts` 统一处理：MiniMax M
 
 ## 生产部署与运维
 
-本文适用于当前单用户私有版。所有操作都应可审计、可回滚，并避免影响同机运行的其他站点。
+本文适用于 DevScope 当前生产部署（`invite-beta` 多用户内测，兼容 `single-user` 回滚）。所有操作都应可审计、可回滚，并避免影响同机运行的其他站点。
 
 ### 安全基线
 
 1. Nginx 是唯一公网入口；
 2. Web、API、PostgreSQL 仅绑定 `127.0.0.1`；
-3. 应用级鉴权完成前，DevScope 路由必须启用反向代理访问控制；
+3. `single-user` 模式须启用反向代理访问控制；生产 `invite-beta` 由应用层 fail-closed 路由注册表、OAuth/Session/CSRF 与 PAT 保护；
 4. `.env`、认证文件和备份不进入 Git；
 5. 数据库使用独立强密码，定期轮换；
 6. 不在部署阶段隐式执行 `db:push`；
@@ -397,15 +397,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 
 ### 访问控制
 
-当前 API 的 tRPC procedure 尚未实现应用级身份认证。外层访问控制至少覆盖：
+访问控制按 `API_AUTH_MODE` 区分：
 
-- `/`
-- `/api/`
-- `/trpc/`
+- **`invite-beta`（当前生产模式）**：由应用层 fail-closed 路由注册表、GitHub OAuth + opaque Session/CSRF/Origin 校验与 `DEVSCOPE_TOKEN` PAT 实施鉴权与租户隔离；`nginx/conf.d/server-local/devscope-auth*.conf` 设为 `auth_basic off;`（切勿重新开启 Basic Auth，否则会阻断 OAuth 与 PAT 接入）。
+- **`single-user`（本地或回滚模式）**：API 保留历史 `publicProcedure`，外层访问控制必须覆盖 `/`、`/api/`、`/trpc/` 与 `/mcp`。
 
-同机其他站点的 location 必须显式保持原有行为。认证密码只保存在服务器哈希文件与操作者的安全凭据存储中，不写进仓库或聊天记录。
-
-应用鉴权和租户隔离完成后，再评估是否移除外层保护。
+同机其他站点的 location 必须显式保持原有行为。认证密码与密钥只保存在服务器哈希文件/环境文件与操作者的安全凭据存储中，不写进仓库或聊天记录。
 
 #### 服务器专属 Nginx 片段
 
@@ -672,8 +669,8 @@ Trending 任务会按设计失败并保留上一份成功快照，不能用 Rada
 
 公网侧应验证：
 
-- 未认证访问 DevScope 返回 `401`；
-- 使用有效凭据访问首页和 health 返回 `200`；
+- **`invite-beta`（当前生产模式）**：`GET /`、`/login`、`/settings` 与 `/trpc/health` 返回 `200`（无 `WWW-Authenticate: Basic`）；匿名访问受保护接口（`/api/auth/me`、`/api/trpc/getFollowing`、`/trpc/groups.getAll`、`/api/reports/*`、`/api/workflow/status/*` 与 `POST /mcp`）返回 `401`；`GET /mcp` 返回 `405` + `Allow: POST`；`www.devscope.cn/*` 返回 `308` 至 `https://devscope.cn/*`；
+- **`single-user`（启用外层 Basic Auth 时）**：未认证访问 DevScope 返回 `401`，使用有效凭据访问首页和 health 返回 `200`；
 - 同机其他站点状态与变更前一致；
 - API、Web、Worker、PostgreSQL 容器健康；
 - 日志中没有持续的数据库认证、代理或 5xx 错误。
@@ -698,7 +695,7 @@ Trending 任务会按设计失败并保留上一份成功快照，不能用 Rada
 
 生产持久会话通过 DevScope MCP 完成真实的仓库采集、分组、备注、搜索和分析。该会话使用公开的 API/MCP 边界，不为了完成操作而直接修改 PostgreSQL。
 
-自 2026-09-29 起，dogfood 产品观察直接以本仓库 GitHub Issue 登记（带 `dogfood` label，待验证项另加 `needs-verification`），不再写入 [Dogfood Observations](dogfood-observations.md)；该文件为历史证据归档，不再更新。
+自 2026-09-29 起，dogfood 产品观察直接以本仓库 GitHub Issue 登记（带 `dogfood` label，待验证项另加 `needs-verification`）。历史 `dogfood-observations.md` 已随 `github-first` 迁移从工作树退役，保留在 Git 历史（退役基线 `2611428`）。
 
 创建 Issue 时沿用以下最小字段（正文小节）：
 
@@ -720,4 +717,4 @@ Trending 任务会按设计失败并保留上一份成功快照，不能用 Rada
 4. 先增加失败复现或回归测试，再执行最小修复；
 5. 修复经过正常发布与生产复查后，才关闭对应 Issue。
 
-确需跨 session 工程整改的 Issue 按 Harness 约定映射 checklist item（Issue #N ↔ `issue-N`）。反馈不自动扩大生产写入权限，也不代替迁移门禁。
+确需跨 session 工程整改的反馈直接在 GitHub Issue / PR 中跟踪；`high-risk` 变更仍遵循备份、独立审查与显式授权门禁，反馈不自动扩大生产写入权限，也不代替迁移门禁。

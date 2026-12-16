@@ -1,6 +1,6 @@
 # DevScope 数据领域模型与演进约束
 
-本文是数据库实体边界、已确认数据风险、目标模型和迁移验收条件的唯一事实来源。当前执行状态与依赖顺序只维护在 [Harness checklist](harness-checklist.json)，基线验证结果只维护在 [progress.md](progress.md)，具体实施步骤只维护在对应任务的 `tasks/<item-id>/plan.md`。
+本文是数据库实体边界、历史整改约束与多用户数据模型的唯一事实来源。当前任务状态与后续演进跟踪在 GitHub Issues / PRs，阶段基线与验证摘要维护在 [progress.md](progress.md)。
 
 ## 一、整改范围
 
@@ -190,18 +190,16 @@ Worker 抓取并写入 `external_resource_contents`，不自动触发 embedding�
 6. deps.dev 状态与 TTL 转移；
 7. jobs 的 `FOR UPDATE SKIP LOCKED`、租约与恢复。
 
-### 公开多用户加固（独立里程碑）
+### 多用户数据边界（`0017`–`0019` 已落地 `invite-beta`，公开注册剩余项见 Issue #99）
 
-只在用户决定开放他人访问时启动：
+2026-12-05 已通过显式迁移 `0017`–`0019` 落地邀请制多用户内测（`invite-beta`）所需的认证、隔离与后台主体拆分：
 
-- 使用经过验证的会话身份取代“首个用户”；
-- 全路由授权审计与多用户数据演练；
-- 用户删除、级联策略和 workflow report/execution 复合归属约束；
-- 根据威胁模型评估 RLS，不把 RLS 当作应用授权的替代品；
-- 配额、限流、审计和任务运行历史。
+- **身份与凭据表**：`auth_identities`、`sessions`、`oauth_states`、`invitations`、`personal_access_tokens`、`audit_events` 与加密存储的 `github_credentials`（AES-256-GCM）；
+- **后台主体与共享发现拆分**：`jobs` 扩展 `owner_user_id`、`principal_kind`（`user|system`）、`principal_key`、`source`；全局定时发现结果写入共享 `github_discovery_snapshots` / `github_discovery_entries`，与用户私有收藏、分组、报告和图谱隔离；
+- **公开自由注册前剩余项（未启动，跟踪于 Issue #99）**：自助账号删除与数据导出（`deletion_requests` / `retention_holds` / tombstone）、线上第二真实账号隔离复核、可观测告警与密钥/备份恢复演练。
 
 ## 五、执行边界
 
-整改项的依赖、优先级与当前状态只维护在 [Harness checklist](harness-checklist.json)。具体任务的实施步骤只写入该 item 的 canonical plan；生产备份、迁移、验证和回滚操作只遵循 [运行手册](runbook.md)。
+后续数据库变更的任务状态与验收统一在 GitHub Issues / PRs 中跟踪；生产备份、迁移、验证和回滚操作只遵循 [运行手册](runbook.md)。
 
 任何无法自动确认的数据冲突都必须 fail closed 并输出可审查清单。数据设计文档不授予生产写入、部署或删除权限。
