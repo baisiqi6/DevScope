@@ -120,7 +120,7 @@ try {
     JSON.stringify({
       name: "devscope-agent",
       version,
-      license: "Apache-2.0",
+      license: "SEE LICENSE IN LICENSE",
       type: "module",
       engines: { node: ">=20.0.0" },
       bin,

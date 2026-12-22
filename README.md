@@ -1,5 +1,7 @@
 # DevScope
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 DevScope 是一个面向技术投资人和独立开发者的开源生态智能分析平台。它把 GitHub 数据采集、项目健康度分析、趋势检索、报告生成和语义搜索集中到一个单用户私有工作台中。
 
 > 当前状态：生产已以**邀请制多用户内测（`invite-beta`）**运行（GitHub OAuth、一次性邀请码、用户级加密 GitHub 凭据与 `DEVSCOPE_TOKEN` PAT），支持 Web、CLI 与零安装托管 Remote MCP（`POST /mcp`）；公开自由注册尚未开放。本地开发默认仍以 `single-user` 模式启动。
@@ -121,4 +123,4 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 ## 许可证
 
-本项目自有代码和文档采用 [Apache License 2.0](LICENSE)。第三方组件、独立授权素材及外部数据的范围见 [第三方授权说明](THIRD_PARTY_NOTICES.md)；版权声明见 [NOTICE](NOTICE)。
+本项目自有代码和文档采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。第三方组件、独立授权素材及外部数据的范围见 [第三方授权说明](THIRD_PARTY_NOTICES.md)；版权声明见 [NOTICE](NOTICE)。

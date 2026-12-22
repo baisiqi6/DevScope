@@ -124,12 +124,12 @@ try {
   const manifest = JSON.parse(await readFile(join(installedPkgDir, "package.json"), "utf8"));
   assert.equal(manifest.name, "devscope-agent");
   assert.equal(manifest.version, expectedVersion);
-  assert.equal(manifest.license, "Apache-2.0");
+  assert.equal(manifest.license, "SEE LICENSE IN LICENSE");
   for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
     assert.equal(manifest[field], undefined, `发布包含有运行时依赖字段: ${field}`);
   }
   const licenseText = await readFile(join(installedPkgDir, "LICENSE"), "utf8");
-  assert.ok(licenseText.includes("Apache License"), "发布包缺少根目录 LICENSE");
+  assert.ok(licenseText.includes("MIT + NO CLAUDE License (MITNC-1.0)"), "发布包缺少根目录 LICENSE");
   const noticeText = await readFile(join(installedPkgDir, "NOTICE"), "utf8");
   assert.ok(noticeText.includes("DevScope"), "发布包缺少根目录 NOTICE");
   const thirdPartyText = await readFile(join(installedPkgDir, "THIRD_PARTY_LICENSES.txt"), "utf8");
