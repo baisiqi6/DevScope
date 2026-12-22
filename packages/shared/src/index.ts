@@ -181,6 +181,18 @@ const STANDARD_OPEN_SOURCE_SPDX_IDS = new Set([
   "QPL-1.0", "RPL-1.5", "WTFPL", "X11", "XNET", "ZLIB", "UNLICENSE",
 ]);
 
+// 已知的非 OSI、排他性 source-available 自定义 SPDX 标识（精确匹配，不泛化 LicenseRef-*）。
+const SOURCE_AVAILABLE_SPDX_IDS = new Set([
+  "LICENSEREF-MITNC-1.0",
+  "MITNC-1.0",
+]);
+
+const SOURCE_AVAILABLE_TEXT_PATTERN =
+  /business source license|\bbsl\b|commons clause|non-production|not for production|hosted service|commercial use/;
+
+const MITNC_1_0_TEXT_PATTERN =
+  /spdx-license-identifier:\s*licenseref-mitnc-1\.0|\bmit\s*\+\s*no\s+claude\s+license\b|\bmitnc-1\.0\b/;
+
 export function classifyRepositoryLicense(
   spdxId: string | null | undefined,
   licenseText?: string | null,
@@ -189,13 +201,14 @@ export function classifyRepositoryLicense(
   if (normalizedSpdx && STANDARD_OPEN_SOURCE_SPDX_IDS.has(normalizedSpdx)) {
     return "standard_open_source";
   }
+  if (normalizedSpdx && SOURCE_AVAILABLE_SPDX_IDS.has(normalizedSpdx)) {
+    return "source_available";
+  }
   if (licenseText === null || licenseText === undefined || licenseText.trim() === "") {
     return normalizedSpdx ? "unknown" : "no_license";
   }
   const text = licenseText.toLowerCase();
-  if (
-    /business source license|\bbsl\b|commons clause|non-production|not for production|hosted service|commercial use/.test(text)
-  ) {
+  if (SOURCE_AVAILABLE_TEXT_PATTERN.test(text) || MITNC_1_0_TEXT_PATTERN.test(text)) {
     return "source_available";
   }
   return "unknown";

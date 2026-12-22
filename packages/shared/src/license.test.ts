@@ -15,6 +15,16 @@ describe("repository license classification", () => {
     ["LicenseRef-Proprietary", undefined, "unknown"],
     ["MIT License (custom)", undefined, "unknown"],
     ["BSL-1.1", undefined, "unknown"],
+    ["LicenseRef-MITNC-1.0", undefined, "source_available"],
+    ["MITNC-1.0", undefined, "source_available"],
+    [
+      "NOASSERTION",
+      "MIT + NO CLAUDE License (MITNC-1.0)\nSPDX-License-Identifier: LicenseRef-MITNC-1.0\n",
+      "source_available",
+    ],
+    ["OTHER", "MIT + NO CLAUDE License\nCopyright (c) 2026 Example", "source_available"],
+    [null, "SPDX-License-Identifier: LicenseRef-MITNC-1.0", "source_available"],
+    ["OTHER", "MIT License with custom Claude note", "unknown"],
   ] as const)("classifies %p with text %p", (spdx, text, expected) => {
     expect(classifyRepositoryLicense(spdx, text)).toBe(expected);
   });
