@@ -131,6 +131,16 @@ devscope analyze report <execution-id>
 devscope analyze report <execution-id> --wait --timeout-ms 300000
 ```
 
+仓库列表、详情以及直接、聚合和未分组的仓库摘要通过现有 API 返回同一组外部贡献与 AI 协作信号。CLI 仓库读取、分组成员命令及 stdio、Remote MCP 对应工具保留这些字段。
+
+- `openIssueCount`、`openPrCount` 分别统计开放 Issue 和开放 PR，兼容字段 `openIssues` 保留原口径。
+- 按 `UPDATED_AT DESC` 抽样最多 20 条已合入 PR，再排除 Bot。`recentMergedPrCount`、`recentExternalMergedPrCount` 分别记录样本中的人工 PR 总数与外部人工 PR 数，`latestMergedPrAt` 为这些人工 PR 中最近的合入时间。
+- `aiPolicyFiles` 是规则文件路径数组，`aiPolicyExcerpts` 是带来源 `path` 和脱敏文本 `excerpt` 的数组。`contributionSignalsFetchedAt` 为最近成功采集时间。
+
+两个时间字段使用 ISO 字符串。8 个字段可为 `null`，旧版响应可以省略字段。成功采集后的零计数和空数组表示明确的空结果。采集口径见 [领域模型](project-harness/domain-model.md#外部贡献与-ai-协作信号)。
+
+`0020` 回滚 SQL 在同一事务内确认没有已应用的更新迁移，并撤回 `0020` 的 Drizzle 迁移记录，支持再次应用该迁移。
+
 正常结果以 JSON 写入 stdout。错误以 JSON 写入 stderr：
 
 - `0`：成功；

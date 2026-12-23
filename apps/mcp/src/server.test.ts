@@ -143,6 +143,39 @@ describe("DevScope MCP Server", () => {
     ]);
   });
 
+  it("returns contribution signals from existing repository tools", async () => {
+    const devScopeClient = createStubClient();
+    const repo = {
+      id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
+      url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
+      licenseStatus: "unknown" as const,
+      openIssueCount: 0,
+      openPrCount: 2,
+      recentMergedPrCount: 5,
+      recentExternalMergedPrCount: 1,
+      latestMergedPrAt: "2026-08-18T00:00:00.000Z",
+      aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+      contributionSignalsFetchedAt: "2026-08-19T00:00:00.000Z",
+    };
+    const detail = {
+      ...repo,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      chunkStats: { total: 0, readme: 0, issues: 0, commits: 0 },
+    };
+    vi.mocked(devScopeClient.listRepositories).mockResolvedValue([repo]);
+    vi.mocked(devScopeClient.getRepository).mockResolvedValue(detail);
+    const client = await createConnectedPair(devScopeClient);
+    for (const [name, args, result] of [
+      ["devscope_list_repositories", {}, [repo]],
+      ["devscope_get_repository", { repoId: 1 }, detail],
+    ] as const) {
+      expect(await client.callTool({ name, arguments: args }, CallToolResultSchema)).toMatchObject({
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      });
+    }
+  });
+
   it("通过 MCP 显式请求并读取外部资源正文", async () => {
     const devScopeClient = createStubClient();
     vi.mocked(devScopeClient.requestExternalResourceContent).mockResolvedValue({ resourceId: 9, status: "pending", error: null, fetchedAt: null });

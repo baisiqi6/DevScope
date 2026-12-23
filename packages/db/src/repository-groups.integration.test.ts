@@ -78,6 +78,13 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
 
   it('构建三层树，并对后代仓库去重且保留全部直接 membership 来源', async () => {
     const { root, child, grandchild } = await seedThreeLevels();
+    const signals = {
+      openIssueCount: 0, openPrCount: 4, recentMergedPrCount: 6, recentExternalMergedPrCount: 2,
+      latestMergedPrAt: new Date("2026-08-18T00:00:00.000Z"),
+      aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review generated patches." }],
+      contributionSignalsFetchedAt: new Date("2026-08-19T00:00:00.000Z"),
+    };
     const [repoA, repoB] = await db
       .insert(schema.repositories)
       .values([
@@ -87,6 +94,7 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
           name: 'repo-a',
           owner: 'group-hierarchy',
           url: 'https://github.test/group-hierarchy/repo-a',
+          ...signals,
         },
         {
           githubRepositoryId: 'group-hierarchy-2',
@@ -135,6 +143,11 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
       'group-hierarchy/repo-b',
     ]);
     const repoAMember = aggregate?.members.find((member) => member.repoId === repoA.id);
+    expect(repoAMember?.repository).toMatchObject(signals);
+    expect(aggregate?.members.find((member) => member.repoId === repoB.id)?.repository).toMatchObject({
+      openIssueCount: null, openPrCount: null, recentMergedPrCount: null, recentExternalMergedPrCount: null,
+      latestMergedPrAt: null, aiPolicyFiles: null, aiPolicyExcerpts: null, contributionSignalsFetchedAt: null,
+    });
     expect(repoAMember?.memberships.map((membership) => membership.groupId)).toEqual([
       child.id,
       grandchild.id,

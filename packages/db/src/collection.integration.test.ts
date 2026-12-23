@@ -14,6 +14,7 @@ import {
   semanticSearchRepoChunks,
   updateEmbeddingProgressForVersion,
   type RepositoryCollectionSnapshot,
+  type RepositoryContributionSignalsData,
 } from "./collection";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -126,6 +127,56 @@ describeIntegration("atomic repository collection on PostgreSQL", () => {
   afterAll(async () => {
     await clean();
     await pool.end();
+  });
+
+  it("commits contribution signals on insert and refresh, preserving them across unsuccessful probes", async () => {
+    const signals: RepositoryContributionSignalsData = {
+      openIssueCount: 0, openPrCount: 2, recentMergedPrCount: 4, recentExternalMergedPrCount: 1,
+      latestMergedPrAt: new Date("2026-08-18T00:00:00.000Z"),
+      aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+      contributionSignalsFetchedAt: new Date("2026-08-19T00:00:00.000Z"),
+    };
+    const old = await commitRepositoryCollectionSnapshot(db, snapshot("910030", "A"));
+    expect(Object.fromEntries(Object.keys(signals).map((key) => [
+      key, old.repository[key as keyof RepositoryContributionSignalsData],
+    ]))).toEqual(Object.fromEntries(Object.keys(signals).map((key) => [key, null])));
+
+    for (const id of ["910030", "910031"]) {
+      const committed = await commitRepositoryCollectionSnapshot(db, {
+        ...snapshot(id, "B"), contributionSignals: { status: "success", signals },
+      });
+      expect(committed.repository).toMatchObject(signals);
+    }
+    const repoId = old.repository.id;
+    for (const contributionSignals of [
+      undefined, { status: "skipped" }, { status: "failure", error: "GraphQL unavailable" },
+    ] as const) {
+      const updated = await commitRepositoryCollectionSnapshot(db, {
+        ...snapshot("910030", "C"), contributionSignals,
+      });
+      expect(updated.repository).toMatchObject({ id: repoId, description: "C", ...signals });
+    }
+    await expect(commitRepositoryCollectionSnapshot(db, {
+      ...snapshot("910030", "D"),
+      contributionSignals: { status: "success", signals: { ...signals, openPrCount: -1 } },
+    })).rejects.toThrow();
+    const [afterFailure] = await db.select().from(schema.repositories).where(eq(schema.repositories.id, repoId));
+    expect(afterFailure).toMatchObject({ description: "C", ...signals });
+
+    const refreshed = await commitRepositoryCollectionSnapshot(db, {
+      ...snapshot("910030", "E"),
+      contributionSignals: {
+        status: "success",
+        signals: {
+          ...signals, openIssueCount: 0, openPrCount: 0, recentMergedPrCount: 0, recentExternalMergedPrCount: 0,
+          latestMergedPrAt: null, aiPolicyFiles: [], aiPolicyExcerpts: [],
+        },
+      },
+    });
+    expect(refreshed.repository).toMatchObject({
+      openPrCount: 0, recentMergedPrCount: 0, latestMergedPrAt: null, aiPolicyFiles: [], aiPolicyExcerpts: [],
+    });
   });
 
   it("语义搜索排除脏块并按相似度返回去重后的正常块", async () => {

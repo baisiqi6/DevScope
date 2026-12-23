@@ -14,6 +14,7 @@ import {
   markEmbeddingFailedForVersion,
   normalizeGitHubReleaseId,
   updateEmbeddingProgressForVersion,
+  type ContributionSignalsSnapshot,
   type EmbeddingApplyResult,
   type SourceErrorKind,
   type SourceSnapshot,
@@ -185,6 +186,8 @@ export interface PipelineConfig {
   skipEmbeddings?: boolean;
   /** 是否采集 SBOM（默认开启） */
   includeSbom?: boolean;
+  /** 是否采集外部贡献与 AI 协作信号（默认开启） */
+  includeContributionSignals?: boolean;
 }
 
 /**
@@ -238,6 +241,7 @@ export class DataCollectionPipeline {
       hnLimit: config.hnLimit || 20,
       skipEmbeddings: config.skipEmbeddings ?? false,
       includeSbom: config.includeSbom ?? true,
+      includeContributionSignals: config.includeContributionSignals ?? true,
     };
 
     // 初始化组件
@@ -532,6 +536,23 @@ export class DataCollectionPipeline {
     }
   }
 
+  private async prepareContributionSignalsSnapshot(
+    github: GitHubCollector,
+    owner: string,
+    repo: string,
+    enabled: boolean,
+    publicOnly: boolean,
+  ): Promise<ContributionSignalsSnapshot> {
+    if (!enabled || !github.hasAuthToken()) return { status: "skipped" };
+    try {
+      const { fetchedAt, ...signals } = await github.getContributionSignals(owner, repo, { publicOnly });
+      return { status: "success", signals: { ...signals, contributionSignalsFetchedAt: fetchedAt } };
+    } catch (err) {
+      if (err instanceof PrivateRepositoryNotAllowedError) throw err;
+      return { status: "failure", error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /**
    * 执行完整的数据采集流程
    */
@@ -641,7 +662,7 @@ export class DataCollectionPipeline {
         }));
 
       // 3. 在事务外准备可选来源，并保留 success([]) / failure / skipped。
-      const [hackernews, releases, sbom, licenseStatus] = await Promise.all([
+      const [hackernews, releases, sbom, licenseStatus, contributionSignals] = await Promise.all([
         this.prepareHackerNewsSnapshot(repo, effectiveConfig.hnLimit, effectiveConfig.includeHackernews),
         this.prepareReleaseSnapshot(github, owner, repo, effectiveConfig.publicOnly),
         this.prepareSbomSnapshot(
@@ -651,6 +672,13 @@ export class DataCollectionPipeline {
           effectiveConfig.allowEnvFallback,
         ),
         this.resolveLicenseStatus(github, owner, repo, githubData.repository.license),
+        this.prepareContributionSignalsSnapshot(
+          github,
+          owner,
+          repo,
+          effectiveConfig.includeContributionSignals,
+          effectiveConfig.publicOnly,
+        ),
       ]);
       hnItemsCollected = hackernews.status === "success" ? hackernews.items.length : 0;
       sbomPackages = sbom.status === "success" ? sbom.packages : undefined;
@@ -659,6 +687,10 @@ export class DataCollectionPipeline {
         hackernews.status === "failure" ? `Hacker News: ${hackernews.error}` : null,
         releases.status === "failure" ? `Releases: ${releases.error}` : null,
         sbom.status === "failure" ? `SBOM: ${sbom.error}` : null,
+        contributionSignals.status === "failure" ? `Contribution signals: ${contributionSignals.error}` : null,
+        effectiveConfig.includeContributionSignals && contributionSignals.status === "skipped"
+          ? "Contribution signals: skipped (GitHub token required for GraphQL)"
+          : null,
       ].filter((item): item is string => item !== null);
       warning = warnings.length > 0 ? warnings.join("; ") : undefined;
 
@@ -685,6 +717,7 @@ export class DataCollectionPipeline {
         hackernews,
         releases,
         sbom,
+        contributionSignals,
         allowNewStableIdentity: process.env.REPOSITORY_IDENTITY_CUTOVER === "enabled",
       });
 

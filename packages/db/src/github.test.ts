@@ -12,7 +12,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { GitHubCollector } from "./github";
+import {
+  extractAiPolicySignals,
+  GitHubCollector,
+  GitHubCredentialRequiredError,
+  PrivateRepositoryNotAllowedError,
+  summarizeMergedPullRequests,
+} from "./github";
 
 // ============================================================================
 // Mock Octokit
@@ -44,9 +50,12 @@ const mockRest = {
 /**
  * Mock Octokit 类
  */
+const mockGraphql = vi.fn();
+
 vi.mock("octokit", () => ({
   Octokit: class MockOctokit {
     rest = mockRest;
+    graphql = mockGraphql;
   },
 }));
 
@@ -54,12 +63,124 @@ vi.mock("octokit", () => ({
 // 测试套件
 // ============================================================================
 
+describe("contribution signal extraction", () => {
+  it("excludes bots from merged PR counts and the latest merge time", () => {
+    const older = "2026-01-01T00:00:00Z";
+    const latest = "2026-01-15T00:00:00Z";
+    expect(summarizeMergedPullRequests([
+      null,
+      { mergedAt: null },
+      ...["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"].map((authorAssociation) => (
+        { mergedAt: older, authorAssociation }
+      )),
+      { mergedAt: "invalid", isCrossRepository: true, author: null },
+      ...["OWNER", "MEMBER", "COLLABORATOR"].map((authorAssociation) => (
+        { mergedAt: older, authorAssociation, isCrossRepository: true }
+      )),
+      { mergedAt: "2026-01-31T00:00:00Z", authorAssociation: "NONE", author: { __typename: "Bot" } },
+      { mergedAt: older, authorAssociation: "CONTRIBUTOR", author: { login: "build[BOT]" } },
+      { mergedAt: latest, authorAssociation: "OTHER", isCrossRepository: false },
+    ])).toEqual({ recentMergedPrCount: 9, recentExternalMergedPrCount: 5, latestMergedPrAt: new Date(latest) });
+    expect(summarizeMergedPullRequests([{ mergedAt: "invalid" }]).latestMergedPrAt).toBeNull();
+    expect(summarizeMergedPullRequests([]).recentMergedPrCount).toBe(0);
+  });
+
+  it("returns empty merged PR signals when the sample contains only bots", () => {
+    const mergedAt = "2026-01-31T00:00:00Z";
+    expect(summarizeMergedPullRequests([
+      { mergedAt, authorAssociation: "NONE", author: { __typename: "Bot" } },
+      { mergedAt, authorAssociation: "CONTRIBUTOR", author: { login: "build[BOT]" } },
+    ])).toEqual({ recentMergedPrCount: 0, recentExternalMergedPrCount: 0, latestMergedPrAt: null });
+  });
+
+  it("retains detected Blob paths and extracts only appropriate redacted paragraphs", () => {
+    const result = extractAiPolicySignals({
+      agents: { byteSize: 20, isBinary: true, text: "binary policy" },
+      githubAgents: { byteSize: 512 * 1024 + 1, text: "oversized policy" },
+      aiPolicy: { __typename: "Blob", text: [
+        "# Policy", "", "- <b>Review</b> [docs](https://test.invalid/?hidden=value)",
+        "[![Badge](badge.png)](https://test.invalid) ![Picture](img.png)",
+        "~~~sh", "omit this code", "~~~",
+        "dev@example.org ghp_dummy github_pat_dummy gho_dummy sk-dummy dsk_dummy Bearer dummy.token",
+        "https://test.invalid/p?trace=hidden#public\u0000",
+      ].join("\r\n") },
+      docsAiPolicy: { __typename: "Tree", text: "not a blob" },
+      claude: { byteSize: 0, text: "  " },
+      contributing: { byteSize: 60, text: "Discuss fixes.\n\n## Tools\nReview all AI-assisted patches.\n## Releases\nRelease checklist." },
+      githubContributing: { byteSize: 38, text: "Git workflow.\n\n    \n请说明生成式工具的使用。" },
+      docsContributing: { byteSize: 25, text: "Maintain the main branch." },
+    });
+    expect(result.aiPolicyFiles).toEqual([
+      "AI_POLICY.md", "AGENTS.md", ".github/AGENTS.md", "CLAUDE.md",
+      "CONTRIBUTING.md", ".github/CONTRIBUTING.md", "docs/CONTRIBUTING.md",
+    ]);
+    expect(result.aiPolicyExcerpts).toEqual([
+      { path: "AI_POLICY.md", excerpt: "Policy Review docs [redacted-email] " + "[redacted-token] ".repeat(6) + "https://test.invalid/p#public" },
+      { path: "CONTRIBUTING.md", excerpt: "Tools Review all AI-assisted patches." },
+      { path: ".github/CONTRIBUTING.md", excerpt: "请说明生成式工具的使用。" },
+    ]);
+  });
+
+  it("clips to four bounded excerpts in priority order", () => {
+    const blob = { byteSize: 4000, text: "规则🚀".repeat(500) };
+    const { aiPolicyExcerpts } = extractAiPolicySignals({
+      aiPolicy: blob, githubAiPolicy: blob, docsAiPolicy: blob, agents: blob, claude: blob,
+    });
+    expect(aiPolicyExcerpts.map(({ path }) => path))
+      .toEqual(["AI_POLICY.md", ".github/AI_POLICY.md", "docs/AI_POLICY.md", "AGENTS.md"]);
+    for (const { excerpt } of aiPolicyExcerpts) {
+      expect(excerpt.length).toBeLessThanOrEqual(240);
+      expect(excerpt.endsWith("…")).toBe(true);
+    }
+    expect(Buffer.byteLength(JSON.stringify(aiPolicyExcerpts))).toBeLessThanOrEqual(4096);
+  });
+});
+
 describe("GitHubCollector", () => {
   let collector: GitHubCollector;
 
   beforeEach(() => {
     vi.clearAllMocks();
     collector = new GitHubCollector("test-token");
+  });
+
+  it("uses one authenticated GraphQL query for counts, merged PRs and all ten HEAD lookups", async () => {
+    mockGraphql.mockResolvedValueOnce({ repository: {
+      isPrivate: false, issues: { totalCount: 2 }, pullRequests: { totalCount: 3 },
+      mergedPullRequests: { nodes: [] }, agents: { byteSize: 20, text: "Review AI patches." },
+    } });
+    expect(collector.hasAuthToken()).toBe(true);
+    await expect(collector.getContributionSignals("owner", "repo", { publicOnly: true })).resolves.toEqual({
+      openIssueCount: 2, openPrCount: 3, recentMergedPrCount: 0, recentExternalMergedPrCount: 0,
+      latestMergedPrAt: null, aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }], fetchedAt: expect.any(Date),
+    });
+    expect(mockGraphql).toHaveBeenCalledOnce();
+    const [query, variables] = mockGraphql.mock.calls[0];
+    expect(query).toContain("first: 20, states: MERGED, orderBy: { field: UPDATED_AT, direction: DESC }");
+    expect(Array.from(query.matchAll(/expression: "HEAD:([^"]+)"/g), (match) => match[1])).toEqual([
+      "AI_POLICY.md", ".github/AI_POLICY.md", "docs/AI_POLICY.md", "AGENTS.md", ".github/AGENTS.md",
+      "CLAUDE.md", ".github/CLAUDE.md", "CONTRIBUTING.md", ".github/CONTRIBUTING.md", "docs/CONTRIBUTING.md",
+    ]);
+    expect(variables).toMatchObject({ owner: "owner", name: "repo", request: { retries: 0 } });
+    expect(mockRest.repos.get).not.toHaveBeenCalled();
+  });
+
+  it.each([true, undefined])("rejects a repository with isPrivate=%s on public-only probes", async (isPrivate) => {
+    mockGraphql.mockResolvedValueOnce({ repository: { isPrivate } });
+    await expect(collector.getContributionSignals("owner", "repo", { publicOnly: true }))
+      .rejects.toBeInstanceOf(PrivateRepositoryNotAllowedError);
+  });
+
+  it("reports a missing repository and preserves the disabled environment fallback", async () => {
+    mockGraphql.mockResolvedValueOnce({ repository: null });
+    await expect(collector.getContributionSignals("owner", "repo")).rejects.toThrow("no repository for owner/repo");
+    vi.stubEnv("GITHUB_TOKEN", "test-env-token");
+    try {
+      expect(() => new GitHubCollector(undefined, { allowEnvFallback: false })).toThrow(GitHubCredentialRequiredError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // ========================================================================

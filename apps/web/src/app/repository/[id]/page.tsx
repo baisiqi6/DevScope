@@ -9,6 +9,7 @@
 
 import { Suspense, use } from 'react';
 import { useRouter } from 'next/navigation';
+import type { RepositoryDetail } from '@devscope/shared';
 import Link from 'next/link';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
@@ -28,6 +29,7 @@ import {
   ExternalLink,
   FileText,
   GitFork,
+  GitPullRequest,
   Package,
   Scale,
   Star,
@@ -97,10 +99,13 @@ function RepositoryDetailContent({ id }: { id: number }) {
     );
   }
 
+  const { openIssueCount, openPrCount } = repository;
+  const hasOpenCounts = openIssueCount != null && openPrCount != null;
   const repositoryMetrics = [
     { label: 'Stars', value: repository.stars ?? 0, icon: Star },
     { label: 'Forks', value: repository.forks ?? 0, icon: GitFork },
-    { label: '开放 Issue', value: repository.openIssues ?? 0, icon: CircleDot },
+    { label: '开放 Issue', value: hasOpenCounts ? openIssueCount : repository.openIssues ?? 0, icon: CircleDot },
+    ...(hasOpenCounts ? [{ label: '开放 PR', value: openPrCount, icon: GitPullRequest }] : []),
     { label: '许可证', value: repository.license || '未标注', icon: Scale },
   ];
   const chunkStats = [
@@ -150,11 +155,11 @@ function RepositoryDetailContent({ id }: { id: number }) {
             </div>
           </div>
 
-          <dl className="telemetry-strip mt-6 grid grid-cols-2 md:grid-cols-4">
+          <dl className={`telemetry-strip mt-6 grid grid-cols-2 ${hasOpenCounts ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
             {repositoryMetrics.map(({ label, value, icon: Icon }, index) => (
               <div
                 key={label}
-                className={`px-4 py-3 ${index % 2 === 0 ? 'border-r' : ''} ${index < 2 ? 'border-b md:border-b-0' : ''} md:border-r md:last:border-r-0`}
+                className={`px-4 py-3 ${index % 2 === 0 && index < repositoryMetrics.length - 1 ? 'border-r' : ''} ${index < repositoryMetrics.length - (hasOpenCounts ? 1 : 2) ? 'border-b md:border-b-0' : ''} md:border-r md:last:border-r-0`}
               >
                 <dt className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <Icon className="h-3.5 w-3.5" />
@@ -170,6 +175,7 @@ function RepositoryDetailContent({ id }: { id: number }) {
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
           <div className="min-w-0 space-y-6">
+            <ContributionSignalsCard repository={repository} />
             <Card className="command-surface">
               <CardHeader className="border-b">
                 <h2 className="text-lg font-semibold">README</h2>
@@ -379,6 +385,83 @@ function RepositoryDetailContent({ id }: { id: number }) {
         </div>
       </div>
     </main>
+  );
+}
+
+function ContributionSignalsCard({ repository }: { repository: RepositoryDetail }) {
+  const {
+    openIssueCount, openPrCount, recentMergedPrCount, recentExternalMergedPrCount,
+    latestMergedPrAt, aiPolicyFiles, aiPolicyExcerpts, contributionSignalsFetchedAt,
+  } = repository;
+  const externalCount = recentExternalMergedPrCount ?? 0;
+
+  return (
+    <Card className="command-surface">
+      <CardHeader>
+        <h2 className="text-lg font-semibold">外部贡献 &amp; AI 协作信号</h2>
+        <CardDescription>
+          {contributionSignalsFetchedAt == null
+            ? '尚未采集外部贡献与 AI 协作信号，重新采集该仓库后自动补齐。'
+            : '基于仓库公开事实与原文摘录，无主观打分'}
+        </CardDescription>
+      </CardHeader>
+      {contributionSignalsFetchedAt != null && (
+        <CardContent className="space-y-4 text-sm">
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div>
+              <dt className="text-muted-foreground">开放 Issue</dt>
+              <dd className="font-medium tabular-nums">{openIssueCount?.toLocaleString() ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">开放 PR</dt>
+              <dd className="font-medium tabular-nums">{openPrCount?.toLocaleString() ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">人工合入 PR · 外部占比</dt>
+              <dd className="font-medium tabular-nums">
+                {recentMergedPrCount
+                  ? `${externalCount}/${recentMergedPrCount} (${Math.round(100 * externalCount / recentMergedPrCount)}%)`
+                  : recentMergedPrCount === 0 ? '0 个已合入人工 PR' : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">样本内最近合入</dt>
+              <dd className="font-medium">
+                {latestMergedPrAt ? (
+                  <time dateTime={latestMergedPrAt}>{new Date(latestMergedPrAt).toLocaleString('zh-CN')}</time>
+                ) : '—'}
+              </dd>
+            </div>
+          </dl>
+          <p className="text-xs text-muted-foreground">按最近更新时间抽样最多 20 条已合入 PR，统计时排除 Bot。</p>
+          <div className="space-y-2">
+            <h3 className="font-medium">规则文件</h3>
+            {aiPolicyFiles?.length ? (
+              <ul className="flex flex-wrap gap-x-4 gap-y-1">
+                {aiPolicyFiles.map((path) => (
+                  <li key={path}>
+                    <a
+                      href={`${repository.url}/blob/HEAD/${path}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary underline underline-offset-4"
+                    >
+                      {path}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-muted-foreground">未探测到规则文件。</p>}
+          </div>
+          {aiPolicyExcerpts?.map(({ path, excerpt }) => (
+            <figure key={path} className="space-y-1 border-l-2 pl-3">
+              <figcaption className="text-xs text-muted-foreground">{path} · 脱敏摘录</figcaption>
+              <blockquote className="break-words">{excerpt}</blockquote>
+            </figure>
+          ))}
+        </CardContent>
+      )}
+    </Card>
   );
 }
 

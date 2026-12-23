@@ -88,6 +88,7 @@ const {
   mockCollectorAuth,
   mockCollectRepository,
   mockGetReleases,
+  mockGetContributionSignals,
 } = vi.hoisted(() => ({
   mockCommitRepositoryCollectionSnapshot: vi.fn(),
   mockClaimRepositoryEmbeddingSnapshot: vi.fn(),
@@ -100,6 +101,7 @@ const {
   mockCollectorAuth: vi.fn(),
   mockCollectRepository: vi.fn(),
   mockGetReleases: vi.fn(),
+  mockGetContributionSignals: vi.fn(),
 }));
 
 vi.mock("drizzle-orm", () => ({
@@ -112,13 +114,16 @@ vi.mock("./github", async (importOriginal) => {
   return {
     ...actual,
     GitHubCollector: class MockGitHubCollector {
+      private readonly hasAuth: boolean;
       constructor(token?: string, options?: { allowEnvFallback?: boolean }) {
         mockCollectorAuth(token, options);
         // 保留真实凭据校验，采集与 release 请求由测试提供结果。
-        actual.createGitHubCollector(token, options);
+        this.hasAuth = actual.createGitHubCollector(token, options).hasAuthToken();
       }
       collectRepository = mockCollectRepository;
       getReleases = mockGetReleases;
+      getContributionSignals = mockGetContributionSignals;
+      hasAuthToken = () => this.hasAuth;
     },
     parseRepoFullName: vi.fn().mockReturnValue({ owner: "test", repo: "repo" }),
   };
@@ -192,6 +197,11 @@ describe("DataCollectionPipeline", () => {
     mockMarkEmbeddingFailedForVersion.mockResolvedValue(true);
     mockNormalizeGitHubReleaseId.mockImplementation((id: string) => BigInt(id));
     mockGetReleases.mockResolvedValue([]);
+    mockGetContributionSignals.mockResolvedValue({
+      openIssueCount: 4, openPrCount: 2, recentMergedPrCount: 3, recentExternalMergedPrCount: 1,
+      latestMergedPrAt: null, aiPolicyFiles: [], aiPolicyExcerpts: [],
+      fetchedAt: new Date("2026-08-18T00:00:00.000Z"),
+    });
     mockEmbedBatch.mockResolvedValue([
       [0.1, 0.2, 0.3],
       [0.4, 0.5, 0.6],
@@ -730,6 +740,53 @@ describe("DataCollectionPipeline", () => {
       expect(mockCommitRepositoryCollectionSnapshot.mock.calls[0][1].hackernews)
         .toEqual({ status: "success", items: [] });
       vi.unstubAllGlobals();
+    });
+  });
+
+  describe("贡献信号采集", () => {
+    it("uses the scoped credential and public-only policy and commits all eight fields", async () => {
+      const result = await pipeline.run({
+        repo: "test/repo",
+        config: { githubToken: "scoped-token", allowEnvFallback: false, publicOnly: true, includeSbom: false },
+      });
+      expect(result.status).toBe("completed");
+      expect(mockGetContributionSignals).toHaveBeenCalledExactlyOnceWith("test", "repo", { publicOnly: true });
+      expect(mockCommitRepositoryCollectionSnapshot.mock.calls[0][1].contributionSignals).toEqual({
+        status: "success",
+        signals: {
+          openIssueCount: 4, openPrCount: 2, recentMergedPrCount: 3, recentExternalMergedPrCount: 1,
+          latestMergedPrAt: null, aiPolicyFiles: [], aiPolicyExcerpts: [],
+          contributionSignalsFetchedAt: new Date("2026-08-18T00:00:00.000Z"),
+        },
+      });
+    });
+
+    it("records a probe failure without blocking the main snapshot", async () => {
+      mockGetContributionSignals.mockRejectedValueOnce(new Error("GraphQL unavailable"));
+      const result = await pipeline.run({ repo: "test/repo", config: { includeSbom: false } });
+      expect(result).toMatchObject({ status: "completed", warning: "Contribution signals: GraphQL unavailable" });
+      expect(mockCommitRepositoryCollectionSnapshot.mock.calls[0][1].contributionSignals)
+        .toEqual({ status: "failure", error: "GraphQL unavailable" });
+    });
+
+    it("propagates the private repository rejection and never commits", async () => {
+      mockGetContributionSignals.mockRejectedValueOnce(new PrivateRepositoryNotAllowedError());
+      const result = await pipeline.run({ repo: "test/repo", config: { publicOnly: true, includeSbom: false } });
+      expect(result).toMatchObject({ status: "failed", errorCode: "PRIVATE_REPOSITORY_NOT_ALLOWED" });
+      expect(mockCommitRepositoryCollectionSnapshot).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("skips unauthenticated GraphQL (enabled=%s)", async (includeContributionSignals) => {
+      vi.stubEnv("GITHUB_TOKEN", undefined);
+      const result = await new DataCollectionPipeline(mockDb as any, {
+        includeContributionSignals, includeSbom: false,
+      }).run({ repo: "test/repo" });
+      expect(result.status).toBe("completed");
+      expect(result.warning).toBe(includeContributionSignals
+        ? "Contribution signals: skipped (GitHub token required for GraphQL)"
+        : undefined);
+      expect(mockGetContributionSignals).not.toHaveBeenCalled();
+      expect(mockCommitRepositoryCollectionSnapshot.mock.calls[0][1].contributionSignals).toEqual({ status: "skipped" });
     });
   });
 

@@ -51,6 +51,14 @@ export interface RepositoryGroupRepositorySummary {
   stars: number | null;
   forks: number | null;
   openIssues: number | null;
+  openIssueCount: (typeof repositories.$inferSelect)["openIssueCount"];
+  openPrCount: (typeof repositories.$inferSelect)["openPrCount"];
+  recentMergedPrCount: (typeof repositories.$inferSelect)["recentMergedPrCount"];
+  recentExternalMergedPrCount: (typeof repositories.$inferSelect)["recentExternalMergedPrCount"];
+  latestMergedPrAt: (typeof repositories.$inferSelect)["latestMergedPrAt"];
+  aiPolicyFiles: (typeof repositories.$inferSelect)["aiPolicyFiles"];
+  aiPolicyExcerpts: (typeof repositories.$inferSelect)["aiPolicyExcerpts"];
+  contributionSignalsFetchedAt: (typeof repositories.$inferSelect)["contributionSignalsFetchedAt"];
   language: string | null;
   license: string | null;
   licenseStatus: 'standard_open_source' | 'source_available' | 'no_license' | 'unknown';
@@ -246,6 +254,14 @@ export async function getAggregateRepositoryGroupView(
             stars: repositories.stars,
             forks: repositories.forks,
             openIssues: repositories.openIssues,
+            openIssueCount: repositories.openIssueCount,
+            openPrCount: repositories.openPrCount,
+            recentMergedPrCount: repositories.recentMergedPrCount,
+            recentExternalMergedPrCount: repositories.recentExternalMergedPrCount,
+            latestMergedPrAt: repositories.latestMergedPrAt,
+            aiPolicyFiles: repositories.aiPolicyFiles,
+            aiPolicyExcerpts: repositories.aiPolicyExcerpts,
+            contributionSignalsFetchedAt: repositories.contributionSignalsFetchedAt,
             language: repositories.language,
             license: repositories.license,
             licenseStatus: repositories.licenseStatus,

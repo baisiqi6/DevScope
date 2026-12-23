@@ -93,6 +93,8 @@ import {
   __mockGetReleasesByRepoId as mockGetReleasesByRepoId,
   __mockCreatePipeline as mockCreatePipeline,
   userWatchedRepositories,
+  repositories,
+  repoChunks,
   users,
   isRealGitHubRepository,
 } from "@devscope/db";
@@ -1111,6 +1113,52 @@ describe("正向条件（Phase B 收敛站点）", () => {
     };
     return db as any;
   }
+
+  it("selects contribution signals and serializes dates for list, detail and ungrouped repositories", async () => {
+    const signals = {
+      openIssueCount: 0,
+      openPrCount: 2,
+      recentMergedPrCount: 5,
+      recentExternalMergedPrCount: 1,
+      latestMergedPrAt: "2026-08-18T00:00:00.000Z",
+      aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+      contributionSignalsFetchedAt: "2026-08-19T00:00:00.000Z",
+    };
+    const row = {
+      id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
+      url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
+      licenseStatus: "unknown" as const,
+      ...signals,
+      latestMergedPrAt: new Date(signals.latestMergedPrAt),
+      contributionSignalsFetchedAt: new Date(signals.contributionSignalsFetchedAt),
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    const listDb = createCaptureDb({ repoRows: [row, { id: 2, latestMergedPrAt: null, contributionSignalsFetchedAt: null }] });
+    const listCaller = createCaller(listDb);
+    for (const response of [await listCaller.getRepositories(), await listCaller.groupsQuery.getUngroupedRepos()]) {
+      expect(response).toMatchObject([signals, { latestMergedPrAt: null, contributionSignalsFetchedAt: null }]);
+    }
+    expect(listDb.select.mock.calls.filter(([columns]: [object?]) => columns && "openIssues" in columns))
+      .toEqual(Array.from({ length: 2 }, () => [expect.objectContaining(
+        Object.fromEntries(Object.keys(signals).map((key) => [
+          key, repositories[key as keyof typeof signals],
+        ])),
+      )]));
+
+    const detailDb = createCurrentUserDb(7);
+    const originalSelect = detailDb.select.getMockImplementation()!;
+    detailDb.select.mockImplementation(() => ({
+      from: vi.fn((table: unknown) => {
+        if (table === repositories) {
+          return { innerJoin: () => ({ where: () => ({ limit: async () => [{ repository: row, note: null }] }) }) };
+        }
+        if (table === repoChunks) return { where: () => ({ groupBy: async () => [] }) };
+        return originalSelect().from(table);
+      }),
+    }));
+    await expect(createCaller(detailDb).getRepository({ id: 1 })).resolves.toMatchObject(signals);
+  });
 
   const dialect = new PgDialect();
   const whereSqlIncludesPositiveCondition = (db: any) =>
