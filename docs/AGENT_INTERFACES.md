@@ -108,6 +108,7 @@ devscope group update 1 --name "前端框架" --description "前端相关仓库"
 devscope group delete 1 --confirm
 devscope group members 1
 devscope group aggregate-members 1
+devscope group digest 1 --days 30 --direct-only
 devscope group move 2 1
 devscope group move 2 root
 devscope group reorder 1 4 3 2
@@ -175,6 +176,7 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 
 `group delete` 是 destructive 操作，必须显式传入 `--confirm`；含子分组的目标会被 API 拒绝。
 `group update` 至少传入一个可更新字段（`--name`、`--description`、`--color` 或 `--icon`）。
+`group digest <group-id> [--days <1-90>] [--direct-only]` 读取当前用户的分组近期动态，默认回顾 7 天并包含所有子分组。CLI 与 stdio、Remote MCP 都返回 `groups.getActivityDigest` 的版本、活跃仓库和待刷新仓库数据，`read` PAT 即可调用。Release `id` 为正十进制字符串，列表最多 100 条，`summary.releaseCount` 保留窗口内总数。聚合口径见 [数据领域模型](project-harness/domain-model.md#分组近期动态简报)。
 
 ## MCP Server
 
@@ -249,6 +251,7 @@ curl https://devscope.cn/mcp \
 | `devscope_update_repo_note`            | 写入      | 更新仓库备注                     |
 | `devscope_get_group_members`           | 只读      | 读取分组成员及关联仓库           |
 | `devscope_get_aggregate_group_members` | 只读      | 读取分组及后代仓库与直接归属来源 |
+| `devscope_get_group_activity_digest`   | 只读      | 读取分组发版、活跃和待刷新仓库，`days` 为 1–90，`includeSubgroups` 默认开启 |
 | `devscope_create_group`                | 写入      | 创建仓库分组                     |
 | `devscope_update_group`                | 写入      | 更新分组名称、样式和说明         |
 | `devscope_delete_group`               | 破坏性写入 | 需 `confirm=true`，仅允许叶子组   |

@@ -24,6 +24,7 @@ function createStubClient(): DevScopeClient {
     updateRepoNote: vi.fn().mockResolvedValue({ success: true }),
     getGroupWithMembers: vi.fn(),
     getAggregateGroupWithMembers: vi.fn(),
+    getGroupActivityDigest: vi.fn(),
     createGroup: vi.fn(),
     updateGroup: vi.fn(),
     deleteGroup: vi.fn().mockResolvedValue({ success: true }),
@@ -76,7 +77,7 @@ afterEach(async () => {
 });
 
 describe("DevScope MCP Server", () => {
-  it("注册全部 41 个工具", async () => {
+  it("注册全部 42 个工具", async () => {
     const client = await createConnectedPair(createStubClient());
     const result = await client.listTools();
 
@@ -98,6 +99,7 @@ describe("DevScope MCP Server", () => {
       "devscope_update_repo_note",
       "devscope_get_group_members",
       "devscope_get_aggregate_group_members",
+      "devscope_get_group_activity_digest",
       "devscope_create_group",
       "devscope_move_group",
       "devscope_update_group",
@@ -128,11 +130,37 @@ describe("DevScope MCP Server", () => {
     });
     expect(result.tools.find(({ name }) => name === "devscope_get_repository_releases")?.annotations)
       .toMatchObject({ readOnlyHint: true });
+    expect(result.tools.find(({ name }) => name === "devscope_get_group_activity_digest")).toMatchObject({
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      inputSchema: { properties: {
+        days: { minimum: 1, maximum: 90, default: 7 },
+        includeSubgroups: { default: true },
+      } },
+    });
     expect(result.tools.find(({ name }) => name === "devscope_list_repositories")?.inputSchema.properties)
       .toMatchObject({
         includeSubgroups: { default: true }, sortBy: { default: "stars" }, sortOrder: { default: "desc" },
         minExternalPrRatio: { minimum: 0, maximum: 1 },
       });
+  });
+
+  it("passes digest defaults and explicit scope through the shared MCP tool", async () => {
+    const devScopeClient = createStubClient();
+    const digest = { recentReleases: [{ id: "9007199254740993" }] };
+    vi.mocked(devScopeClient.getGroupActivityDigest).mockResolvedValue(
+      digest as Awaited<ReturnType<DevScopeClient["getGroupActivityDigest"]>>,
+    );
+    const client = await createConnectedPair(devScopeClient);
+    const name = "devscope_get_group_activity_digest";
+    const result = await client.callTool({ name, arguments: { groupId: 4 } }, CallToolResultSchema);
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(digest, null, 2) }]);
+    await client.callTool({ name, arguments: { groupId: 4, days: 90, includeSubgroups: false } }, CallToolResultSchema);
+    const invalid = await client.callTool({ name, arguments: { groupId: 4, days: 91 } }, CallToolResultSchema);
+    expect(invalid.isError).toBe(true);
+    expect(devScopeClient.getGroupActivityDigest).toHaveBeenCalledTimes(2);
+    expect(devScopeClient.getGroupActivityDigest).toHaveBeenNthCalledWith(1, { groupId: 4, days: 7, includeSubgroups: true });
+    expect(devScopeClient.getGroupActivityDigest).toHaveBeenNthCalledWith(2, { groupId: 4, days: 90, includeSubgroups: false });
   });
 
   it("validates and dispatches repository filters, release queries, and priority updates", async () => {

@@ -34,6 +34,7 @@ export function RepositoryPriorityControl({ repoId, priority = 0 }: { repoId: nu
         utils.getRepository.invalidate({ id: repoId }),
         utils.groupsQuery.getUngroupedRepos.invalidate(),
         utils.groups.getAggregateWithMembers.invalidate(),
+        utils.groups.getActivityDigest.invalidate(),
         utils.groups.getWithMembers.invalidate(),
       ]);
     },
@@ -143,6 +144,7 @@ export function RepositoryCard({
         utils.groupsQuery.getUngroupedRepos.invalidate(),
         utils.groups.getTree.invalidate(),
         utils.groups.getAggregateWithMembers.invalidate(),
+        utils.groups.getActivityDigest.invalidate(),
       ]);
     },
   });
@@ -153,6 +155,7 @@ export function RepositoryCard({
         utils.groupsQuery.getUngroupedRepos.invalidate(),
         utils.groups.getTree.invalidate(),
         utils.groups.getAggregateWithMembers.invalidate(),
+        utils.groups.getActivityDigest.invalidate(),
       ]);
     },
   });

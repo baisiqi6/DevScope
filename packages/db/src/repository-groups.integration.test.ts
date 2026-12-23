@@ -9,6 +9,7 @@ import * as schema from './schema';
 import {
   createRepositoryGroup,
   getAggregateRepositoryGroupView,
+  getRepositoryGroupActivityDigest,
   listDescendantGroupIds,
   listRepositoryGroupTree,
   moveRepositoryGroup,
@@ -56,6 +57,9 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
     await db
       .delete(schema.userWatchedRepositories)
       .where(sql`${schema.userWatchedRepositories.userId} IN (${userId}, ${otherUserId})`);
+    await db.delete(schema.releases).where(sql`${schema.releases.repoId} IN (
+      SELECT id FROM repositories WHERE full_name LIKE 'group-hierarchy/%'
+    )`);
     await db
       .delete(schema.repositories)
       .where(sql`${schema.repositories.fullName} LIKE 'group-hierarchy/%'`);
@@ -76,6 +80,100 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
     });
     return { root, child, grandchild };
   }
+
+  it('按窗口聚合分组动态并在截断版本明细时保留全部统计及来源', async () => {
+    const { root, child, grandchild } = await seedThreeLevels();
+    const now = new Date('2026-08-22T12:00:00.000Z');
+    const since = new Date('2026-08-15T12:00:00.000Z');
+    const earlier = new Date(since.getTime() - 1);
+    const later = new Date(now.getTime() + 1);
+    const [versioned, prOnly, boundary, archived, legacy, unwatched] = await db
+      .insert(schema.repositories)
+      .values([
+        { name: 'digest-versioned', lastFetchedAt: since },
+        {
+          name: 'digest-pr-only', lastFetchedAt: earlier, latestMergedPrAt: now,
+          openPrCount: 1, recentMergedPrCount: 4, recentExternalMergedPrCount: 1,
+        },
+        { name: 'digest-boundary', latestMergedPrAt: earlier },
+        { name: 'digest-archived', latestMergedPrAt: now },
+        { name: 'digest-legacy', latestMergedPrAt: now },
+        { name: 'digest-unwatched', latestMergedPrAt: now },
+      ].map((repo, index) => ({
+        ...repo,
+        githubRepositoryId: repo.name === 'digest-legacy' ? null : String(850000 + index),
+        fullName: `group-hierarchy/${repo.name}`,
+        owner: 'group-hierarchy',
+        url: `https://github.com/group-hierarchy/${repo.name}`,
+      }))).returning();
+    await db.insert(schema.userWatchedRepositories).values([
+      ...[versioned, prOnly, boundary, archived, legacy].map((repo) => ({
+        userId, repoId: repo.id, repoFullName: repo.fullName,
+        isArchived: repo.id === archived.id,
+        priority: repo.id === versioned.id ? null : 5,
+      })),
+      { userId: otherUserId, repoId: unwatched.id, repoFullName: unwatched.fullName },
+    ]);
+    await db.insert(schema.groupMembers).values([
+      ...[versioned, archived, legacy, unwatched].map((repo) => ({ groupId: root.id, repoId: repo.id })),
+      { groupId: child.id, repoId: versioned.id },
+      { groupId: child.id, repoId: prOnly.id },
+      { groupId: grandchild.id, repoId: versioned.id },
+      { groupId: grandchild.id, repoId: boundary.id },
+    ]);
+
+    const baseId = 9007199254740993n;
+    const versions = Array.from({ length: 101 }, (_, index) => ({
+      id: baseId + BigInt(index),
+      repoId: versioned.id,
+      tagName: `v${index}`,
+      createdAt: earlier,
+      publishedAt: now,
+    }));
+    await db.insert(schema.releases).values([
+      ...versions,
+      { id: baseId - 1n, repoId: boundary.id, tagName: 'at-since', createdAt: since, publishedAt: null },
+      { id: baseId - 2n, repoId: versioned.id, tagName: 'too-old', createdAt: since, publishedAt: earlier },
+      { id: baseId - 3n, repoId: versioned.id, tagName: 'future', createdAt: now, publishedAt: later },
+      { id: baseId - 4n, repoId: archived.id, tagName: 'excluded', createdAt: now, publishedAt: null },
+    ].map((release) => ({
+      ...release, name: release.tagName, author: 'fixture',
+      url: 'https://api.github.com/releases/fixture',
+      htmlUrl: `https://github.com/group-hierarchy/releases/tag/${release.tagName}`, assets: [],
+    })));
+
+    const digest = await getRepositoryGroupActivityDigest(db, userId, { groupId: root.id, now });
+    expect(digest?.group).toEqual({
+      id: root.id, name: 'Root', description: null, directRepoCount: 1, aggregateRepoCount: 3, includeSubgroups: true,
+    });
+    expect(digest?.window).toEqual({ days: 7, since: since.toISOString(), until: now.toISOString() });
+    expect(digest?.summary).toEqual({
+      repoCount: 3, releaseCount: 102, reposWithReleasesCount: 2, reposWithRecentMergedPrCount: 1,
+      activeRepoCount: 3, recentlyFetchedRepoCount: 1, staleRepoCount: 2,
+    });
+    expect(digest?.recentReleases).toHaveLength(100);
+    expect(digest?.recentReleases[0]).toMatchObject({
+      id: (baseId + 100n).toString(), publishedAt: now.toISOString(), createdAt: earlier.toISOString(),
+      sourceGroups: [
+        { groupId: root.id, groupName: 'Root', isDirect: true },
+        { groupId: child.id, groupName: 'Child', isDirect: false },
+        { groupId: grandchild.id, groupName: 'Grandchild', isDirect: false },
+      ],
+    });
+    expect(digest?.recentReleases.at(-1)?.id).toBe((baseId + 1n).toString());
+    expect(digest?.activeRepositories).toMatchObject([
+      { repoId: prOnly.id, releasesInWindowCount: 0, latestReleaseTag: null, recentExternalMergedPrCount: 1, isStale: true },
+      { repoId: versioned.id, releasesInWindowCount: 101, latestReleaseTag: 'v100', latestReleaseAt: now.toISOString(), priority: 0, isStale: false },
+      { repoId: boundary.id, releasesInWindowCount: 1, latestReleaseTag: 'at-since', latestReleaseAt: since.toISOString(), isStale: true },
+    ]);
+    expect(digest?.staleRepositories.map(({ repoId }) => repoId)).toEqual([boundary.id, prOnly.id]);
+
+    const direct = await getRepositoryGroupActivityDigest(db, userId, { groupId: root.id, now, includeSubgroups: false });
+    expect(direct?.group).toMatchObject({ directRepoCount: 1, aggregateRepoCount: 3, includeSubgroups: false });
+    expect(direct?.summary).toMatchObject({ repoCount: 1, releaseCount: 101, activeRepoCount: 1, staleRepoCount: 0 });
+    expect(direct?.recentReleases[0].sourceGroups).toEqual([{ groupId: root.id, groupName: 'Root', isDirect: true }]);
+    await expect(getRepositoryGroupActivityDigest(db, otherUserId, { groupId: root.id, now })).resolves.toBeNull();
+  });
 
   it('构建三层树，并对后代仓库去重且保留全部直接 membership 来源', async () => {
     const { root, child, grandchild } = await seedThreeLevels();

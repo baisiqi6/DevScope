@@ -19,6 +19,7 @@ import {
   isRealGitHubRepository,
   createRepositoryGroup,
   getAggregateRepositoryGroupView,
+  getRepositoryGroupActivityDigest,
   listRepositoryGroupTree,
   moveRepositoryGroup,
   normalizeRepositoryGroupCount,
@@ -35,6 +36,8 @@ import {
   reorderGroupMembersSchema,
   reorderGroupsSchema,
   aggregateGroupMembersInputSchema,
+  groupActivityDigestInputSchema,
+  groupActivityDigestSchema,
   moveGroupSchema,
   reorderGroupSiblingsSchema,
 } from "@devscope/shared";
@@ -130,6 +133,16 @@ export const groupsRouter = router({
           },
         })),
       };
+    }),
+
+  getActivityDigest: authenticatedProcedure
+    .input(groupActivityDigestInputSchema)
+    .output(groupActivityDigestSchema)
+    .query(async ({ ctx, input }) => {
+      const userId = await resolveRequestUserId(ctx);
+      const digest = await getRepositoryGroupActivityDigest(ctx.db, userId, { ...input, now: ctx.now?.() });
+      if (!digest) throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
+      return digest;
     }),
 
   /**

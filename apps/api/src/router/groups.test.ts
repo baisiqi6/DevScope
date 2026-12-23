@@ -1,10 +1,57 @@
 import { describe, expect, it, vi } from "vitest";
-import { repositoryGroups, users } from "@devscope/db";
+import { getRepositoryGroupActivityDigest, repositoryGroups, users, type Db } from "@devscope/db";
+import type { Context } from "../context";
 import {
   groupMembersRouter,
   groupsRouter,
   normalizeRepositoryGroupCount,
 } from "./groups";
+
+vi.mock("@devscope/db", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@devscope/db")>(),
+  getRepositoryGroupActivityDigest: vi.fn(),
+}));
+
+describe("groups.getActivityDigest", () => {
+  const now = new Date("2026-08-22T12:00:00.000Z");
+  const ctx = {
+    db: {} as Db,
+    authMode: "invite-beta",
+    principal: { kind: "user", authMethod: "pat", role: "member", userId: 7, name: null, patId: 9, patScope: "read" },
+    now: () => now,
+  } satisfies Partial<Context>;
+
+  it("uses the authenticated tenant, window defaults and request clock", async () => {
+    const digest = {
+      group: { id: 12, name: "AI", description: null, directRepoCount: 0, aggregateRepoCount: 0, includeSubgroups: true },
+      window: { days: 7, since: "2026-08-15T12:00:00.000Z", until: now.toISOString() },
+      summary: {
+        repoCount: 0, releaseCount: 0, reposWithReleasesCount: 0, reposWithRecentMergedPrCount: 0,
+        activeRepoCount: 0, recentlyFetchedRepoCount: 0, staleRepoCount: 0,
+      },
+      recentReleases: [], activeRepositories: [], staleRepositories: [],
+    };
+    vi.mocked(getRepositoryGroupActivityDigest).mockResolvedValueOnce(digest);
+    const caller = groupsRouter.createCaller(ctx as Context);
+    await expect(caller.getActivityDigest({ groupId: 12 })).resolves.toEqual(digest);
+    expect(getRepositoryGroupActivityDigest).toHaveBeenLastCalledWith(ctx.db, 7, {
+      groupId: 12, days: 7, includeSubgroups: true, now,
+    });
+  });
+
+  it("rejects foreign groups, invalid windows and unauthenticated callers", async () => {
+    const read = vi.mocked(getRepositoryGroupActivityDigest);
+    read.mockClear().mockResolvedValueOnce(null);
+    const caller = groupsRouter.createCaller(ctx as Context);
+    await expect(caller.getActivityDigest({ groupId: 14, days: 90, includeSubgroups: false }))
+      .rejects.toMatchObject({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
+    expect(read).toHaveBeenLastCalledWith(ctx.db, 7, { groupId: 14, days: 90, includeSubgroups: false, now });
+    await expect(caller.getActivityDigest({ groupId: 12, days: 91 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const anonymous = groupsRouter.createCaller({ ...ctx, principal: null } as Context);
+    await expect(anonymous.getActivityDigest({ groupId: 12 })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(read).toHaveBeenCalledOnce();
+  });
+});
 
 describe("repository group count contract", () => {
   it.each([

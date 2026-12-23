@@ -6,6 +6,7 @@ import {
   externalResourceMetadataSchema,
   externalResourceUrlSchema,
   getRepositoryReleasesInputSchema,
+  groupActivityDigestInputSchema,
   repositoryListInputSchema,
   repositoryListSortBySchema,
   saveExternalResourceInputSchema,
@@ -298,6 +299,21 @@ export function createDevScopeMcpServer(client: DevScopeClient): McpServer {
       annotations: readOnlyAnnotations,
     },
     ({ groupId }) => runTool(() => client.getAggregateGroupWithMembers(groupId)),
+  );
+
+  server.registerTool(
+    "devscope_get_group_activity_digest",
+    {
+      title: "读取分组近期动态简报",
+      description: "只读：基于 PostgreSQL 聚合分组内的近期发版、活跃仓库与待刷新仓库。零 LLM 调用。时间窗支持 1–90 天，可切换是否包含子分组。Release id 为正十进制字符串。",
+      inputSchema: groupActivityDigestInputSchema.extend({
+        groupId: groupActivityDigestInputSchema.shape.groupId.describe("当前用户的仓库分组 ID"),
+        days: groupActivityDigestInputSchema.shape.days.describe("回顾天数，范围 1–90，默认 7"),
+        includeSubgroups: groupActivityDigestInputSchema.shape.includeSubgroups.describe("默认 true，包含所有后代分组，false 仅查直接成员"),
+      }),
+      annotations: readOnlyAnnotations,
+    },
+    (input) => runTool(() => client.getGroupActivityDigest(input)),
   );
 
   server.registerTool(

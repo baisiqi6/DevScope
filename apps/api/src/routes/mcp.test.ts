@@ -13,9 +13,11 @@ const principal = {
 };
 const selectPat = vi.fn(async () => [principal]);
 const touchPat = vi.fn(async () => [principal]);
+const execute = vi.fn(async () => ({ rows: [] }));
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: selectPat }) }) }),
   update: () => ({ set: () => ({ from: () => ({ where: () => ({ returning: touchPat }) }) }) }),
+  execute,
 } as unknown as Db;
 
 const betaOptions = {
@@ -68,7 +70,7 @@ describe.each(["single-user", "invite-beta"] as const)("remote MCP in %s", (mode
     expect(selectPat).not.toHaveBeenCalled();
   });
 
-  it("initializes, lists all 39 tools and calls health without MCP session state", async () => {
+  it("initializes, lists all 42 tools and calls health without MCP session state", async () => {
     const innerHeaders: { authorization?: string; cookie?: string; userId?: string | string[] }[] = [];
     buildApp().addHook("onRequest", async (req) => {
       if (req.url.startsWith("/trpc/")) {
@@ -93,10 +95,11 @@ describe.each(["single-user", "invite-beta"] as const)("remote MCP in %s", (mode
     const listed = await rpc(app, "tools/list", {}, headers);
     expect(listed.statusCode).toBe(200);
     const tools = listed.json<{ result: { tools: { name: string }[] } }>().result.tools.map(({ name }) => name);
-    expect(tools).toHaveLength(41);
+    expect(tools).toHaveLength(42);
     expect(tools).toEqual(expect.arrayContaining([
       "devscope_health", "devscope_list_repositories", "devscope_get_repository", "devscope_update_repo_note",
       "devscope_update_repo_priority", "devscope_get_repository_releases",
+      "devscope_get_group_activity_digest",
     ]));
 
     const called = await rpc(app, "tools/call", { name: "devscope_health", arguments: {} }, headers);
@@ -121,6 +124,18 @@ describe.each(["single-user", "invite-beta"] as const)("remote MCP in %s", (mode
 });
 
 describe("remote MCP invite-beta credential preflight", () => {
+  it("allows a read PAT to query a digest and hides missing or foreign groups", async () => {
+    app = buildApiApp({ mode: "invite-beta", ...betaOptions });
+    const response = await rpc(app, "tools/call", {
+      name: "devscope_get_group_activity_digest", arguments: { groupId: 99 },
+    }, { authorization });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().result).toMatchObject({
+      isError: true, content: [{ text: "Resource not found" }],
+    });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { name: "anonymous", headers: {}, status: 401, error: "AUTHENTICATION_REQUIRED" },
     { name: "Cookie only", headers: { cookie }, status: 401, error: "AUTHENTICATION_REQUIRED" },

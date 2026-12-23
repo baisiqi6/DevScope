@@ -40,6 +40,7 @@ const HELP_TEXT = `DevScope CLI
   devscope group delete <group-id> --confirm
   devscope group members <group-id>
   devscope group aggregate-members <group-id>
+  devscope group digest <group-id> [--days <1-90>] [--direct-only]
   devscope group move <group-id> <parent-id|root>
   devscope group reorder <parent-id|root> <group-id> [<group-id>...]
   devscope group add <group-id> <repo-id>
@@ -282,6 +283,16 @@ async function runGroupCommand(
     return client.getAggregateGroupWithMembers(groupId);
   }
 
+  if (command === 'digest') {
+    const parsed = parseOptions(rest, new Set(['--days']), new Set(['--direct-only']));
+    expectPositionals(parsed.positionals, 1, 'devscope group digest <group-id> [--days <1-90>] [--direct-only]');
+    return client.getGroupActivityDigest({
+      groupId: parseInteger(parsed.positionals[0], 'group-id', undefined, 1),
+      days: parseInteger(parsed.values.get('--days'), '--days', 7, 1, 90),
+      includeSubgroups: !parsed.flags.has('--direct-only'),
+    });
+  }
+
   if (command === 'move') {
     const parsed = parseOptions(rest, new Set(), new Set());
     expectPositionals(parsed.positionals, 2, 'devscope group move <group-id> <parent-id|root>');
@@ -321,7 +332,7 @@ async function runGroupCommand(
     return client.removeRepoFromGroup(groupId, repoId);
   }
 
-  throw new CliUsageError('用法: devscope group <list|tree|create|update|delete|members|aggregate-members|move|reorder|add|remove> ...');
+  throw new CliUsageError('用法: devscope group <list|tree|create|update|delete|members|aggregate-members|digest|move|reorder|add|remove> ...');
 }
 
 function parseExternalResourceType(value: string | undefined): 'article' | 'paper' | 'website' | undefined {

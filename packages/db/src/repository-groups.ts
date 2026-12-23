@@ -1,7 +1,14 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import type {
+  GroupActivityDigest,
+  GroupActivityDigestInput,
+  GroupActivityDigestStaleRepository,
+} from '@devscope/shared';
 import type { Db } from './index';
+import { isRealGitHubRepository } from './repository-identity';
 import {
   groupMembers,
+  releases,
   repositories,
   repositoryGroups,
   userWatchedRepositories,
@@ -77,6 +84,7 @@ interface DescendantRow {
   id: number;
   parentId: number | null;
   name: string;
+  description: string | null;
   depth: number;
   groupOrderIndex: number;
 }
@@ -92,6 +100,7 @@ async function listDescendants(
         ${repositoryGroups.id} AS id,
         ${repositoryGroups.parentId} AS "parentId",
         ${repositoryGroups.name} AS name,
+        ${repositoryGroups.description} AS description,
         0::integer AS depth,
         ${repositoryGroups.orderIndex} AS "groupOrderIndex"
       FROM ${repositoryGroups}
@@ -104,13 +113,14 @@ async function listDescendants(
         child.id,
         child.parent_id AS "parentId",
         child.name,
+        child.description,
         descendants.depth + 1,
         child.order_index AS "groupOrderIndex"
       FROM repository_groups child
       INNER JOIN descendants ON child.parent_id = descendants.id
       WHERE child.user_id = ${userId}
     )
-    SELECT id, "parentId", name, depth, "groupOrderIndex"
+    SELECT id, "parentId", name, description, depth, "groupOrderIndex"
     FROM descendants
     ORDER BY depth, "groupOrderIndex", id
   `);
@@ -228,6 +238,179 @@ export async function listRepositoryGroupTree(
   };
   sortSiblings(roots);
   return roots;
+}
+
+export async function getRepositoryGroupActivityDigest(
+  db: Db,
+  userId: number,
+  input: GroupActivityDigestInput & { now?: Date },
+): Promise<GroupActivityDigest | null> {
+  const { groupId, days = 7, includeSubgroups = true, now: until = new Date() } = input;
+  const descendants = await listDescendants(db, userId, groupId);
+  const [group] = descendants;
+  if (!group) return null;
+
+  const since = new Date(until.getTime() - days * 86_400_000);
+  const rows = await db
+    .select({
+      repoId: repositories.id,
+      fullName: repositories.fullName,
+      url: repositories.url,
+      language: repositories.language,
+      stars: repositories.stars,
+      priority: sql<number>`coalesce(${userWatchedRepositories.priority}, 0)`,
+      openIssueCount: repositories.openIssueCount,
+      openPrCount: repositories.openPrCount,
+      recentMergedPrCount: repositories.recentMergedPrCount,
+      recentExternalMergedPrCount: repositories.recentExternalMergedPrCount,
+      latestMergedPrAt: repositories.latestMergedPrAt,
+      lastFetchedAt: repositories.lastFetchedAt,
+      groupIds: sql<number[]>`array_agg(${groupMembers.groupId})`,
+    })
+    .from(groupMembers)
+    .innerJoin(repositories, eq(repositories.id, groupMembers.repoId))
+    .innerJoin(userWatchedRepositories, and(
+      eq(userWatchedRepositories.repoId, repositories.id),
+      eq(userWatchedRepositories.userId, userId),
+      eq(userWatchedRepositories.isArchived, false),
+    ))
+    .where(and(
+      inArray(groupMembers.groupId, descendants.map(({ id }) => id)),
+      isRealGitHubRepository,
+    ))
+    .groupBy(repositories.id, userWatchedRepositories.priority);
+
+  const directRows = rows.filter(({ groupIds }) => groupIds.includes(groupId));
+  const visibleRows = includeSubgroups ? rows : directRows;
+  const groupsInScope = includeSubgroups ? descendants : [group];
+  const visibleRepos = new Map(visibleRows.map(({ groupIds, ...repo }) => [
+    repo.repoId,
+    {
+      ...repo,
+      sourceGroups: groupsInScope
+        .filter(({ id }) => groupIds.includes(id))
+        .map(({ id, name }) => ({ groupId: id, groupName: name, isDirect: id === groupId })),
+    },
+  ]));
+
+  const releaseAt = sql`coalesce(${releases.publishedAt}, ${releases.createdAt})`;
+  const releaseOrder = sql`${releaseAt} desc, ${releases.id} desc`;
+  const rankedReleases = db.select({
+    id: releases.id,
+    repoId: releases.repoId,
+    tagName: releases.tagName,
+    name: releases.name,
+    publishedAt: releases.publishedAt,
+    createdAt: releases.createdAt,
+    htmlUrl: releases.htmlUrl,
+    isPrerelease: releases.isPrerelease,
+    releaseAt: sql`${releaseAt}`.mapWith(releases.createdAt).as('release_at'),
+    repoReleaseCount: sql`count(*) over (partition by ${releases.repoId})`
+      .mapWith(Number).as('repo_release_count'),
+    repoRank: sql`row_number() over (partition by ${releases.repoId} order by ${releaseOrder})`
+      .as('repo_rank'),
+    windowRank: sql`row_number() over (order by ${releaseOrder})`.mapWith(Number).as('window_rank'),
+  }).from(releases).where(and(
+    inArray(releases.repoId, [...visibleRepos.keys()]),
+    sql`${releaseAt} between ${since.toISOString()}::timestamp and ${until.toISOString()}::timestamp`,
+  )).as('ranked_releases');
+
+  const releaseLimit = 100;
+  // 每个仓库保留一条用于汇总的最新版本，即使它未进入全组前 100 条。
+  const releaseRows = visibleRepos.size === 0 ? [] : await db.select().from(rankedReleases)
+    .where(or(sql`${rankedReleases.repoRank} = 1`, sql`${rankedReleases.windowRank} <= ${releaseLimit}`))
+    .orderBy(asc(rankedReleases.windowRank));
+  const latestReleaseByRepo = new Map<number, (typeof releaseRows)[number]>();
+  const recentReleases: GroupActivityDigest['recentReleases'] = [];
+  for (const release of releaseRows) {
+    if (!latestReleaseByRepo.has(release.repoId)) latestReleaseByRepo.set(release.repoId, release);
+    if (release.windowRank > releaseLimit) continue;
+    const repo = visibleRepos.get(release.repoId)!;
+    recentReleases.push({
+      id: release.id.toString(),
+      repoId: release.repoId,
+      repoFullName: repo.fullName,
+      tagName: release.tagName,
+      name: release.name,
+      publishedAt: release.publishedAt?.toISOString() ?? null,
+      createdAt: release.createdAt.toISOString(),
+      htmlUrl: release.htmlUrl,
+      isPrerelease: release.isPrerelease,
+      sourceGroups: repo.sourceGroups,
+    });
+  }
+
+  const summary = {
+    repoCount: visibleRepos.size,
+    releaseCount: 0,
+    reposWithReleasesCount: latestReleaseByRepo.size,
+    reposWithRecentMergedPrCount: 0,
+    activeRepoCount: 0,
+    recentlyFetchedRepoCount: 0,
+    staleRepoCount: 0,
+  };
+  const active: { activityAt: number; repository: GroupActivityDigest['activeRepositories'][number] }[] = [];
+  const stale: { fetchedAt: number; repository: GroupActivityDigestStaleRepository }[] = [];
+  for (const { latestMergedPrAt, lastFetchedAt, ...repo } of visibleRepos.values()) {
+    const release = latestReleaseByRepo.get(repo.repoId);
+    const releasesInWindowCount = release?.repoReleaseCount ?? 0;
+    const hasRecentMergedPr = latestMergedPrAt !== null && latestMergedPrAt >= since && latestMergedPrAt <= until;
+    const isStale = lastFetchedAt === null || lastFetchedAt < since;
+    const lastFetchedAtIso = lastFetchedAt?.toISOString() ?? null;
+    summary.releaseCount += releasesInWindowCount;
+    if (hasRecentMergedPr) summary.reposWithRecentMergedPrCount++;
+    if (isStale) {
+      const { repoId, fullName, url, priority, sourceGroups } = repo;
+      stale.push({
+        fetchedAt: lastFetchedAt?.getTime() ?? -Infinity,
+        repository: { repoId, fullName, url, priority, lastFetchedAt: lastFetchedAtIso, sourceGroups },
+      });
+    }
+    if (release || hasRecentMergedPr) {
+      active.push({
+        activityAt: Math.max(
+          release?.releaseAt.getTime() ?? -Infinity,
+          hasRecentMergedPr ? latestMergedPrAt!.getTime() : -Infinity,
+        ),
+        repository: {
+          ...repo,
+          latestMergedPrAt: latestMergedPrAt?.toISOString() ?? null,
+          releasesInWindowCount,
+          latestReleaseTag: release?.tagName ?? null,
+          latestReleaseAt: release?.releaseAt.toISOString() ?? null,
+          lastFetchedAt: lastFetchedAtIso,
+          isStale,
+        },
+      });
+    }
+  }
+
+  active.sort((a, b) => b.activityAt - a.activityAt
+    || b.repository.priority - a.repository.priority
+    || (b.repository.stars ?? -Infinity) - (a.repository.stars ?? -Infinity)
+    || b.repository.repoId - a.repository.repoId);
+  stale.sort((a, b) => b.repository.priority - a.repository.priority
+    || a.fetchedAt - b.fetchedAt
+    || b.repository.repoId - a.repository.repoId);
+  summary.activeRepoCount = active.length;
+  summary.staleRepoCount = stale.length;
+  summary.recentlyFetchedRepoCount = summary.repoCount - summary.staleRepoCount;
+
+  return {
+    group: {
+      id: group.id,
+      name: group.name,
+      description: group.description,
+      directRepoCount: directRows.length,
+      aggregateRepoCount: rows.length,
+      includeSubgroups,
+    },
+    window: { days, since: since.toISOString(), until: until.toISOString() },
+    summary,
+    recentReleases,
+    activeRepositories: active.map(({ repository }) => repository),
+    staleRepositories: stale.map(({ repository }) => repository),
+  };
 }
 
 export async function getAggregateRepositoryGroupView(
