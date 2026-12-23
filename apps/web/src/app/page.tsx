@@ -81,7 +81,6 @@ function normalizeRepository(repo: {
 }
 
 const PAGE_SIZE = 50;
-const defaultListInput = { limit: PAGE_SIZE, offset: 0, sortBy: 'stars', sortOrder: 'desc', includeSubgroups: true } as const;
 const licenseLabels: Record<RepositoryLicenseStatus, string> = {
   standard_open_source: '标准开源',
   source_available: '源码可见',
@@ -133,8 +132,11 @@ export default function HomePage() {
     refetchOnWindowFocus: false,
   });
 
-  // 全部仓库 tab 的计数沿用默认列表首批，分组和筛选不会改写它。
-  const { data: defaultRepositories } = trpc.getRepositories.useQuery(defaultListInput, {
+  const {
+    data: repositoryCount,
+    error: repositoryCountError,
+    refetch: refetchRepositoryCount,
+  } = trpc.getRepositoryCount.useQuery(undefined, {
     refetchOnWindowFocus: false,
   });
 
@@ -170,6 +172,7 @@ export default function HomePage() {
     : isUngroupedSelected ? '未分组仓库' : '全部仓库';
 
   const pageError = groupsError ?? (isUngroupedSelected ? ungroupedError : error);
+  const loadError = pageError ?? repositoryCountError;
   const isListLoading = isUngroupedSelected ? isUngroupedLoading : isLoading;
   const isEmptyPage = !isUngroupedSelected && offset > 0 && !isListLoading && !pageError && sortedRepositories.length === 0;
 
@@ -206,6 +209,7 @@ export default function HomePage() {
   const handleCollected = () => {
     void Promise.all([
       trpcUtils.getRepositories.invalidate(),
+      trpcUtils.getRepositoryCount.invalidate(),
       refetchGroups(),
       refetchUngrouped(),
     ]);
@@ -217,7 +221,11 @@ export default function HomePage() {
   };
 
   const handleRetry = () => {
-    void Promise.all([refetchGroups(), isUngroupedSelected ? refetchUngrouped() : refetch()]);
+    void Promise.all([
+      refetchGroups(),
+      refetchRepositoryCount(),
+      isUngroupedSelected ? refetchUngrouped() : refetch(),
+    ]);
   };
 
   const handleSelectScope = (groupId: number | null, ungrouped = false) => {
@@ -297,7 +305,7 @@ export default function HomePage() {
             groups={groups}
             selectedGroupId={selectedGroupId}
             isUngroupedSelected={isUngroupedSelected}
-            totalRepoCount={defaultRepositories?.length ?? 0}
+            totalRepoCount={repositoryCount?.count ?? 0}
             ungroupedRepoCount={ungroupedRepos?.length ?? 0}
             onSelectAll={() => handleSelectScope(null)}
             onSelectUngrouped={() => handleSelectScope(null, true)}
@@ -411,16 +419,16 @@ export default function HomePage() {
             </div>
           )}
 
-          {pageError && (
+          {loadError && (
             <div
               role="alert"
               className="command-surface border-destructive/30 bg-destructive/5 px-4 py-6 text-center"
             >
-              <p className="font-medium text-destructive">仓库列表加载失败</p>
+              <p className="font-medium text-destructive">仓库数据加载失败</p>
               <p className="mt-1 text-sm text-muted-foreground">请检查 API 与数据库连接后重试。</p>
               <details className="mx-auto mt-3 max-w-3xl text-left text-xs text-muted-foreground">
                 <summary className="cursor-pointer text-center">查看错误详情</summary>
-                <p className="mt-2 break-words rounded bg-background/70 p-3">{pageError.message}</p>
+                <p className="mt-2 break-words rounded bg-background/70 p-3">{loadError.message}</p>
               </details>
               <Button variant="outline" className="mt-4" onClick={handleRetry}>
                 <RefreshCw />

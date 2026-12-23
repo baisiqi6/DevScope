@@ -301,6 +301,15 @@ export default function GroupsManagementPage() {
     refetchOnWindowFocus: false,
   });
 
+  const {
+    data: repositoryCount,
+    error: repositoryCountError,
+    refetch: refetchRepositoryCount,
+  } = trpc.getRepositoryCount.useQuery(undefined, {
+    enabled: true,
+    refetchOnWindowFocus: false,
+  });
+
   const selectedGroupQueryInput =
     selectedGroupId !== null ? { groupId: selectedGroupId } : skipToken;
 
@@ -416,7 +425,7 @@ export default function GroupsManagementPage() {
     () => sortRepositories(resolvedDisplayRepos, sortBy, order),
     [resolvedDisplayRepos, sortBy, order]
   );
-  const totalRepoCount = uniqueAllRepositories.length;
+  const totalRepoCount = repositoryCount?.count ?? uniqueAllRepositories.length;
   const ungroupedRepoCount = uniqueUngroupedRepos.length;
   const groupedRepoCount = Math.max(0, totalRepoCount - ungroupedRepoCount);
 
@@ -576,6 +585,7 @@ export default function GroupsManagementPage() {
       refetchGroups(),
       refetchUngroupedRepos(),
       refetchRepositories(),
+      refetchRepositoryCount(),
       selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
     ]);
   };
@@ -584,7 +594,7 @@ export default function GroupsManagementPage() {
   const filteredGroups = searchQuery
     ? flatGroups.filter(({ group }) => group.name.toLowerCase().includes(searchQuery.toLowerCase()))
     : flatGroups;
-  const pageError = groupsError ?? ungroupedReposError ?? repositoriesError ?? selectedGroupError;
+  const pageError = groupsError ?? ungroupedReposError ?? repositoriesError ?? selectedGroupError ?? repositoryCountError;
   const mutationError = createGroupMutation.error
     ?? deleteGroupMutation.error
     ?? moveGroupMutation.error

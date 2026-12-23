@@ -141,6 +141,7 @@ export function RepositoryCard({
     onSuccess: async () => {
       await Promise.all([
         utils.getRepositories.invalidate(),
+        utils.getRepositoryCount.invalidate(),
         utils.groupsQuery.getUngroupedRepos.invalidate(),
         utils.groups.getTree.invalidate(),
         utils.groups.getAggregateWithMembers.invalidate(),
@@ -152,6 +153,7 @@ export function RepositoryCard({
     onSuccess: async () => {
       await Promise.all([
         utils.getRepositories.invalidate(),
+        utils.getRepositoryCount.invalidate(),
         utils.groupsQuery.getUngroupedRepos.invalidate(),
         utils.groups.getTree.invalidate(),
         utils.groups.getAggregateWithMembers.invalidate(),
