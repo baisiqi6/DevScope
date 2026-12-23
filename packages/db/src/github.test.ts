@@ -121,18 +121,69 @@ describe("contribution signal extraction", () => {
     ]);
   });
 
-  it("clips to four bounded excerpts in priority order", () => {
-    const blob = { byteSize: 4000, text: "规则🚀".repeat(500) };
+  it("includes following body text when a CONTRIBUTING.md heading matches AI keywords", () => {
     const { aiPolicyExcerpts } = extractAiPolicySignals({
-      aiPolicy: blob, githubAiPolicy: blob, docsAiPolicy: blob, agents: blob, claude: blob,
+      contributing: {
+        byteSize: 220,
+        text: [
+          "# Contributing",
+          "",
+          "## AI Policy",
+          "",
+          "Please have a look at our AI_POLICY.md before submitting pull requests.",
+          "",
+          "Autonomous agent PRs are not accepted.",
+          "",
+          "## Code Style",
+          "",
+          "Run gofmt before committing.",
+        ].join("\n"),
+      },
+      githubContributing: {
+        byteSize: 120,
+        text: "## LLM Provider Integrations\n\n## Next Section\n\nUnrelated details.",
+      },
+    });
+    expect(aiPolicyExcerpts).toEqual([
+      {
+        path: "CONTRIBUTING.md",
+        excerpt: "AI Policy: Please have a look at our AI_POLICY.md before submitting pull requests. Autonomous agent PRs are not accepted.",
+      },
+      {
+        path: ".github/CONTRIBUTING.md",
+        excerpt: "LLM Provider Integrations",
+      },
+    ]);
+  });
+
+  it("clips to four bounded excerpts in priority order and allows longer AI_POLICY.md excerpts", () => {
+    const longPolicy = `${"Using AI as tools for coding is welcome when reviewed carefully. ".repeat(4)}Do not use autonomous agents to open PRs or post issue comments.`;
+    const { aiPolicyExcerpts: policyExcerpts } = extractAiPolicySignals({
+      aiPolicy: { byteSize: longPolicy.length, text: longPolicy },
+    });
+    expect(policyExcerpts).toHaveLength(1);
+    expect(policyExcerpts[0].excerpt).toContain("Do not use autonomous agents");
+    expect(policyExcerpts[0].excerpt.length).toBeGreaterThan(240);
+    expect(policyExcerpts[0].excerpt.length).toBeLessThanOrEqual(480);
+
+    const asciiBlob = { byteSize: 4000, text: "Policy sentence. ".repeat(100) };
+    const { aiPolicyExcerpts } = extractAiPolicySignals({
+      aiPolicy: asciiBlob, githubAiPolicy: asciiBlob, docsAiPolicy: asciiBlob, agents: asciiBlob, claude: asciiBlob,
     });
     expect(aiPolicyExcerpts.map(({ path }) => path))
       .toEqual(["AI_POLICY.md", ".github/AI_POLICY.md", "docs/AI_POLICY.md", "AGENTS.md"]);
-    for (const { excerpt } of aiPolicyExcerpts) {
-      expect(excerpt.length).toBeLessThanOrEqual(240);
+    for (const { path, excerpt } of aiPolicyExcerpts) {
+      expect(excerpt.length).toBeLessThanOrEqual(path.endsWith("AI_POLICY.md") ? 480 : 240);
       expect(excerpt.endsWith("…")).toBe(true);
     }
-    expect(Buffer.byteLength(JSON.stringify(aiPolicyExcerpts))).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(aiPolicyExcerpts))).toBeLessThanOrEqual(3968);
+
+    const utf8Blob = { byteSize: 4000, text: "规则🚀".repeat(500) };
+    const { aiPolicyExcerpts: utf8Excerpts } = extractAiPolicySignals({
+      aiPolicy: utf8Blob, githubAiPolicy: utf8Blob, docsAiPolicy: utf8Blob, agents: utf8Blob,
+    });
+    expect(utf8Excerpts.length).toBeGreaterThanOrEqual(3);
+    expect(Buffer.byteLength(JSON.stringify(utf8Excerpts))).toBeLessThanOrEqual(3968);
   });
 });
 

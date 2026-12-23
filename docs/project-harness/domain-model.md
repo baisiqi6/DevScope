@@ -112,7 +112,7 @@ Worker 抓取并写入 `external_resource_contents`，不自动触发 embedding�
 
 - `open_issue_count` 与 `open_pr_count` 分别记录 GitHub GraphQL 的开放 Issue 与开放 PR 数。
 - 按 `UPDATED_AT DESC` 抽样最多 20 条已合入 PR，再排除 Bot。`recent_merged_pr_count` 统计样本中的人工 PR 总数，`recent_external_merged_pr_count` 按作者关系与跨仓标记统计其中的外部 PR 数，`latest_merged_pr_at` 取人工 PR 中最大的有效合入时间。
-- `ai_policy_files` 保存探测到的 `AI_POLICY.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md` 路径。`ai_policy_excerpts` 保存最多 4 条脱敏摘录，单条最多 240 字符。`CONTRIBUTING.md` 只摘录命中 AI 协作关键词的段落。
+- `ai_policy_files` 保存探测到的 `AI_POLICY.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md` 路径。`ai_policy_excerpts` 保存最多 4 条脱敏摘录（`AI_POLICY.md` 单条最多 480 字符，其余文件最多 240 字符）。`CONTRIBUTING.md` 只摘录命中 AI 协作关键词的段落（命中纯标题行时自动附带紧随其后的非标题正文）。
 - `contribution_signals_fetched_at` 记录最近一次成功采集时间。8 列随仓库快照原子提交，跳过或探针失败时保留上一份成功数据。采集复用当前授权的 GitHub 凭据。
 
 CHECK 约束要求计数非负，且外部合入数在合入总数已知时不得超过合入总数。JSONB 路径和摘录必须为数组，分别最多 16 项和 8 项，摘录 JSONB 文本最多 4096 字节。
