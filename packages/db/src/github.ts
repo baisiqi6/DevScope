@@ -115,6 +115,11 @@ interface PolicyObject {
 type PolicyObjects = Partial<Record<keyof typeof aiPolicyPaths, PolicyObject | null>>;
 
 const aiCollaborationKeywords = /\b(?:ai|llms?|gpt|chatgpt|claude|copilot|cursor|generative|vibe[- ]?cod\w*|machine[- ]?generated|ai[- ]?(?:generated|assisted)|slop|automated pr)\b|人工智能|大模型|生成式|AI\s*(?:生成|辅助|工具)/i;
+const markdownHeadingOnly = /^[ \t]*#{1,6}[ \t]+\S[^\r\n]*$/;
+const AI_POLICY_EXCERPT_MAX_CHARS = 480;
+const DEFAULT_POLICY_EXCERPT_MAX_CHARS = 240;
+// 为 PostgreSQL jsonb::text 额外插入的冒号/逗号空格留足余量，确保满足 <= 4096 字节 CHECK 约束。
+const AI_POLICY_EXCERPTS_MAX_BYTES = 3968;
 
 function cleanPolicyText(text: string): string {
   return text
@@ -129,6 +134,25 @@ function cleanPolicyText(text: string): string {
     .replace(/\b(?:bearer[ \t]+[a-z0-9._~+\/=-]+|(?:gh[pousr]_|github_pat_|sk-|dsk_)[a-z0-9_-]+)/gi, "[redacted-token]")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function extractContributingAiExcerpt(text: string): string | undefined {
+  const blocks = text
+    .split(/\r?\n[ \t]*\r?\n|\r?\n(?=[ \t]*#{2,6}[ \t]+)/)
+    .map((raw) => ({ raw: raw.trim(), cleaned: cleanPolicyText(raw) }))
+    .filter(({ cleaned }) => cleaned.length > 0);
+
+  const hitIndex = blocks.findIndex(({ cleaned }) => aiCollaborationKeywords.test(cleaned));
+  if (hitIndex < 0) return undefined;
+  const hit = blocks[hitIndex];
+  if (!markdownHeadingOnly.test(hit.raw)) return hit.cleaned;
+
+  const bodyParts: string[] = [];
+  for (let next = hitIndex + 1; next < blocks.length && bodyParts.length < 2; next++) {
+    if (markdownHeadingOnly.test(blocks[next].raw)) break;
+    bodyParts.push(blocks[next].cleaned);
+  }
+  return bodyParts.length > 0 ? `${hit.cleaned}: ${bodyParts.join(" ")}` : hit.cleaned;
 }
 
 export function extractAiPolicySignals(objects: PolicyObjects) {
@@ -149,17 +173,18 @@ export function extractAiPolicySignals(objects: PolicyObjects) {
       .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]{0,3}\1[`~]*[ \t]*(?=\r?$)|(?![\s\S]))/gm, "\n\n")
       .replace(/<!--[\s\S]*?(?:-->|$)/g, " ");
     const excerptSource = path.endsWith("CONTRIBUTING.md")
-      ? text.split(/\r?\n[ \t]*\r?\n|\r?\n(?=[ \t]*#{2,6}[ \t]+)/)
-          .map(cleanPolicyText)
-          .find((paragraph) => aiCollaborationKeywords.test(paragraph))
+      ? extractContributingAiExcerpt(text)
       : cleanPolicyText(text);
     if (!excerptSource) continue;
 
-    const excerpt = excerptSource.length > 240
-      ? excerptSource.slice(0, 239).replace(/[\uD800-\uDBFF]$/, "") + "…"
+    const maxChars = path.endsWith("AI_POLICY.md")
+      ? AI_POLICY_EXCERPT_MAX_CHARS
+      : DEFAULT_POLICY_EXCERPT_MAX_CHARS;
+    const excerpt = excerptSource.length > maxChars
+      ? excerptSource.slice(0, maxChars - 1).replace(/[\uD800-\uDBFF]$/, "") + "…"
       : excerptSource;
     const entry = { path, excerpt };
-    if (Buffer.byteLength(JSON.stringify([...aiPolicyExcerpts, entry])) <= 4096) {
+    if (Buffer.byteLength(JSON.stringify([...aiPolicyExcerpts, entry])) <= AI_POLICY_EXCERPTS_MAX_BYTES) {
       aiPolicyExcerpts.push(entry);
     }
   }
