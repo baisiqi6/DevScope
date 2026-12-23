@@ -29,7 +29,10 @@ export function FollowingList({ onSelectRepo }: FollowingListProps) {
   const { mode } = useAuth();
   const utils = trpc.useUtils();
   const syncFollowing = trpc.syncFollowing.useMutation({
-    onSuccess: () => utils.getRepositories.invalidate(),
+    onSuccess: () => Promise.all([
+      utils.getRepositories.invalidate(),
+      utils.getRepositoryCount.invalidate(),
+    ]),
   });
   const [limit, setLimit] = useState(30);
   const [sortBy, setSortBy] = useState<FollowingSortBy>('followedAt');

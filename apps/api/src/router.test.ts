@@ -1106,6 +1106,7 @@ describe("AppRouter 类型", () => {
 describe("正向条件（Phase B 收敛站点）", () => {
   function createCaptureDb(opts: { watched?: unknown[]; repoRows?: unknown[] } = {}) {
     const capturedWhere: unknown[][] = [];
+    const capturedJoins: SQL[] = [];
     const capturedOrderBy: SQL[][] = [];
     const watchedRows = opts.watched ?? [{ repoId: 1, notes: null, starredAt: null }];
     const repoRows = opts.repoRows ?? [];
@@ -1116,7 +1117,10 @@ describe("正向条件（Phase B 收敛站点）", () => {
           capturedWhere.push(args);
           return b;
         }),
-        innerJoin: vi.fn(() => b),
+        innerJoin: vi.fn((_table: unknown, condition: SQL) => {
+          capturedJoins.push(condition);
+          return b;
+        }),
         orderBy: vi.fn((...args: SQL[]) => {
           capturedOrderBy.push(args);
           return b;
@@ -1143,6 +1147,7 @@ describe("正向条件（Phase B 收敛站点）", () => {
         return outer;
       }),
       _capturedWhere: capturedWhere,
+      _capturedJoins: capturedJoins,
       _capturedOrderBy: capturedOrderBy,
     };
     return db as any;
@@ -1209,6 +1214,34 @@ describe("正向条件（Phase B 收敛站点）", () => {
     const db = createCaptureDb();
     await createCaller(db).getRepositories();
     expect(whereSqlIncludesPositiveCondition(db)).toBe(true);
+  });
+
+  it("getRepositoryCount 按当前租户统计未归档的真实 GitHub 仓库", async () => {
+    const db = createCaptureDb({ repoRows: [{ count: 137 }] });
+    const caller = appRouter.createCaller({
+      db,
+      req: {} as any,
+      res: {} as any,
+      authMode: "invite-beta",
+      principal: { kind: "user", authMethod: "pat", userId: 42, role: "member", name: null, patId: 1, patScope: "read" },
+    });
+
+    await expect(caller.getRepositoryCount()).resolves.toEqual({ count: 137 });
+
+    const join = dialect.sqlToQuery(db._capturedJoins[0]);
+    expect(join.sql).toContain('"user_watched_repositories"."repo_id" = "repositories"."id"');
+    expect(join.sql).toContain('"user_watched_repositories"."user_id" = $1');
+    expect(join.params).toEqual([42]);
+
+    const where = dialect.sqlToQuery(db._capturedWhere.flat().at(-1));
+    expect(where.sql).toContain('"github_repository_id" is not null');
+    expect(where.sql).toContain('"user_watched_repositories"."is_archived" = $1');
+    expect(where.params).toEqual([false]);
+  });
+
+  it("getRepositoryCount 在查询无结果时返回 0", async () => {
+    const db = createCaptureDb({ repoRows: [] });
+    await expect(createCaller(db).getRepositoryCount()).resolves.toEqual({ count: 0 });
   });
 
   it("getRepositories binds escaped keyword and policy path patterns as literal text", async () => {

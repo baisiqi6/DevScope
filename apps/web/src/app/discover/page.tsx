@@ -124,6 +124,7 @@ export default function DiscoverPage() {
           if (success) {
             void Promise.all([
               utils.getRepositories.invalidate(),
+              utils.getRepositoryCount.invalidate(),
               utils.groups.getAll.invalidate(),
               utils.groupsQuery.getUngroupedRepos.invalidate(),
             ]);

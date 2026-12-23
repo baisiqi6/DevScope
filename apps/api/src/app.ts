@@ -148,6 +148,7 @@ export const inviteBetaRouteRegistry = {
   health: anonymousQuery,
 
   getRepositories: authenticatedQuery,
+  getRepositoryCount: authenticatedQuery,
   getRepository: authenticatedQuery,
   getReleases: authenticatedQuery,
   getRepositoryDeleteImpact: authenticatedQuery,

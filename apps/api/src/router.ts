@@ -469,6 +469,25 @@ export const appRouter = router({
       }));
     }),
 
+  getRepositoryCount: authenticatedProcedure
+    .output(z.object({ count: z.number().int().nonnegative() }))
+    .query(async ({ ctx }) => {
+      const userId = await resolveRequestUserId(ctx);
+      const [row] = await ctx.db
+        .select({ count: sql<number>`count(distinct ${repositories.id})::integer` })
+        .from(repositories)
+        .innerJoin(
+          userWatchedRepositories,
+          and(
+            eq(userWatchedRepositories.repoId, repositories.id),
+            eq(userWatchedRepositories.userId, userId),
+          ),
+        )
+        .where(and(isRealGitHubRepository, eq(userWatchedRepositories.isArchived, false)));
+
+      return { count: Number(row?.count ?? 0) };
+    }),
+
   /**
    * 获取仓库详情
    * @description 根据 ID 获取单个仓库的详细信息
