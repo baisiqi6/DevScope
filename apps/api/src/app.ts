@@ -157,6 +157,7 @@ export const inviteBetaRouteRegistry = {
   getEmbeddingStatus: authenticatedQuery,
 
   updateRepoNote: authenticatedMutation,
+  updateRepoPriority: authenticatedMutation,
   archiveRepository: authenticatedMutation,
   unarchiveRepository: authenticatedMutation,
   deleteRepository: authenticatedMutation,

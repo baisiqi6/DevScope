@@ -85,7 +85,10 @@ devscope --help
 ```bash
 devscope health
 devscope repo list --limit 20 --offset 0
+devscope repo list --group-id 3 --direct-only --language TypeScript --sort-by priority
 devscope repo get 1
+devscope repo priority 1 3
+devscope repo releases 1 --limit 10
 devscope repo delete-impact 1
 devscope repo archive 1
 devscope repo unarchive 1   # 需要从 list/delete-impact 记录 repo-id
@@ -146,6 +149,25 @@ devscope analyze report <execution-id> --wait --timeout-ms 300000
 - `0`：成功；
 - `1`：连接、API、校验或业务执行失败；
 - `2`：命令或参数错误。
+
+`repo list` 可以组合以下参数。stdio 与 Remote MCP 使用同一口径，默认按 Star 倒序，空值排在最后，同值按仓库 ID 倒序。
+
+| CLI 参数 | MCP 参数 | 说明 |
+| --- | --- | --- |
+| `--limit <1-100>`、`--offset <n>` | `limit`、`offset` | 分页，默认 50 条、偏移 0 |
+| `--search <text>` | `search` | 匹配仓库全名、描述或当前用户备注，忽略大小写 |
+| `--language <lang>` | `language` | 主要语言，忽略大小写 |
+| `--group-id <id>`、`--direct-only` | `groupId`、`includeSubgroups` | 默认含子分组，`--direct-only` 需要指定分组 |
+| `--license-status <status>` | `licenseStatus` | `standard_open_source`、`source_available`、`no_license`、`unknown` |
+| `--min-priority <0-100>` | `minPriority` | 最低优先级 |
+| `--max-open-prs <n>` | `maxOpenPrs` | 最多开放 PR 数，只匹配已采集该指标的仓库 |
+| `--min-external-pr-ratio <0-1>` | `minExternalPrRatio` | 外部人工 PR 占比下限，只匹配可计算占比的仓库 |
+| `--has-ai-policy-file <name-or-path>` | `hasAiPolicyFile` | 匹配完整路径或斜杠后的后缀，忽略大小写 |
+| `--sort-by <field>` | `sortBy` | `stars`（默认）、`name`（按仓库全名排序，忽略大小写）、`forks`、`priority`、`lastFetchedAt`、`starredAt`、`openPrCount`、`externalPrRatio`、`latestMergedPrAt` |
+| `--sort-order <asc\|desc>` | `sortOrder` | 正序或倒序 |
+
+`repo priority <repo-id> <0-100>` 写入当前用户关注仓库的优先级，PAT 需要 `write` scope。
+`repo releases <repo-id> [--limit <1-50>]` 读取已采集的 Release，默认返回 10 条。Release `id` 是无损的正十进制字符串，`read` PAT 可调用。
 
 `repo collect --wait` 会轮询向量化状态，默认间隔 `1000ms`、超时 `300000ms`。`--skip-embeddings` 与 `--wait` 不能同时使用。
 
@@ -211,8 +233,10 @@ curl https://devscope.cn/mcp \
 | 工具名称                               | 行为      | 说明                             |
 | -------------------------------------- | --------- | -------------------------------- |
 | `devscope_health`                      | 只读      | 检查 API 状态                    |
-| `devscope_list_repositories`           | 只读      | 列出已采集仓库                   |
+| `devscope_list_repositories`           | 只读      | 按分组、贡献指标等筛选和排序已采集仓库 |
 | `devscope_get_repository`              | 只读      | 读取仓库详情                     |
+| `devscope_update_repo_priority`        | 写入      | 更新当前用户关注仓库的优先级，PAT 需 `write` |
+| `devscope_get_repository_releases`    | 只读      | 读取已采集的 Release，ID 为正十进制字符串 |
 | `devscope_get_repository_delete_impact` | 只读     | 预览删除影响（含技术栈关系）     |
 | `devscope_archive_repository`          | 写入      | 归档当前用户的仓库收藏           |
 | `devscope_unarchive_repository`        | 写入      | 按 repoId 恢复归档仓库           |

@@ -9,6 +9,7 @@ import * as schema from './schema';
 import {
   createRepositoryGroup,
   getAggregateRepositoryGroupView,
+  listDescendantGroupIds,
   listRepositoryGroupTree,
   moveRepositoryGroup,
   reorderRepositoryGroupSiblings,
@@ -78,6 +79,10 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
 
   it('构建三层树，并对后代仓库去重且保留全部直接 membership 来源', async () => {
     const { root, child, grandchild } = await seedThreeLevels();
+    await expect(listDescendantGroupIds(db, userId, root.id)).resolves.toEqual([root.id, child.id, grandchild.id]);
+    await expect(listDescendantGroupIds(db, userId, grandchild.id)).resolves.toEqual([grandchild.id]);
+    await expect(listDescendantGroupIds(db, otherUserId, root.id)).resolves.toBeNull();
+    await expect(listDescendantGroupIds(db, userId, 0)).resolves.toBeNull();
     const signals = {
       openIssueCount: 0, openPrCount: 4, recentMergedPrCount: 6, recentExternalMergedPrCount: 2,
       latestMergedPrAt: new Date("2026-08-18T00:00:00.000Z"),
@@ -106,8 +111,8 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
       ])
       .returning();
     await db.insert(schema.userWatchedRepositories).values([
-      { userId, repoId: repoA.id, repoFullName: repoA.fullName },
-      { userId, repoId: repoB.id, repoFullName: repoB.fullName },
+      { userId, repoId: repoA.id, repoFullName: repoA.fullName, priority: 42 },
+      { userId, repoId: repoB.id, repoFullName: repoB.fullName, priority: null },
     ]);
     await db.insert(schema.groupMembers).values([
       { groupId: child.id, repoId: repoA.id, orderIndex: 0 },
@@ -143,10 +148,10 @@ describeIntegration('repository group hierarchy on PostgreSQL', () => {
       'group-hierarchy/repo-b',
     ]);
     const repoAMember = aggregate?.members.find((member) => member.repoId === repoA.id);
-    expect(repoAMember?.repository).toMatchObject(signals);
+    expect(repoAMember?.repository).toMatchObject({ ...signals, priority: 42 });
     expect(aggregate?.members.find((member) => member.repoId === repoB.id)?.repository).toMatchObject({
       openIssueCount: null, openPrCount: null, recentMergedPrCount: null, recentExternalMergedPrCount: null,
-      latestMergedPrAt: null, aiPolicyFiles: null, aiPolicyExcerpts: null, contributionSignalsFetchedAt: null,
+      latestMergedPrAt: null, aiPolicyFiles: null, aiPolicyExcerpts: null, contributionSignalsFetchedAt: null, priority: 0,
     });
     expect(repoAMember?.memberships.map((membership) => membership.groupId)).toEqual([
       child.id,

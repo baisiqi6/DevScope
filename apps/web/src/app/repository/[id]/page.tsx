@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { MarkdownRenderer } from '@/components/markdown-renderer';
+import { RepositoryPriorityControl } from '@/components/repository-card';
 import { AnimatedBackground } from '@/components/animated-background';
 import { EmbeddingProgress, EmbeddingStatusBadge } from '@/components/embedding-progress';
 import { formatDistanceToNow } from 'date-fns';
@@ -151,6 +152,7 @@ function RepositoryDetailContent({ id }: { id: number }) {
             </div>
             <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
               {repository.language && <Badge variant="secondary">{repository.language}</Badge>}
+              <RepositoryPriorityControl repoId={repository.id} priority={repository.priority} />
               <EmbeddingStatusBadge repoId={id} />
             </div>
           </div>

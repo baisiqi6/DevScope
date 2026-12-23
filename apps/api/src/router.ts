@@ -26,6 +26,9 @@ import {
   createPipeline,
   parseRepoFullName,
   repositories,
+  repositoryGroups,
+  groupMembers,
+  listDescendantGroupIds,
   repoChunks,
   createGitHubCollector,
   PrivateRepositoryNotAllowedError,
@@ -47,13 +50,18 @@ import {
   setRepositoryArchived,
   deleteRepositoryForUser,
 } from "@devscope/db";
-import { desc, eq, sql, and, or } from "drizzle-orm";
+import { asc, desc, eq, sql, and, or, exists, ilike, inArray, isNotNull, lte } from "drizzle-orm";
 import {
   repositoryAnalysisRequestSchema,
   repositoryAnalysisSchema,
   semanticSearchRequestSchema,
   semanticSearchResponseSchema,
   repositoryDetailSchema,
+  repositoryListInputSchema,
+  repositoryReleaseSchema,
+  getRepositoryReleasesInputSchema,
+  updateRepoPriorityInputSchema,
+  updateRepoPriorityResultSchema,
   type RepositoryAnalysis,
 } from "@devscope/shared";
 import { groupsRouter, groupMembersRouter, groupsQueryRouter } from "./router/groups";
@@ -63,6 +71,27 @@ import { externalResourcesRouter, externalResourceGroupsRouter } from "./router/
 import { v4 as uuidv4 } from "uuid";
 import { adminRouter, inviteRouter } from "./router/admin";
 import { personalAccessTokenRouter } from "./router/pat";
+
+const watchedRepositoryPriority = sql<number>`COALESCE(${userWatchedRepositories.priority}, 0)`;
+const externalPrRatio = sql`CASE WHEN ${repositories.recentMergedPrCount} > 0
+  THEN ${repositories.recentExternalMergedPrCount}::double precision / ${repositories.recentMergedPrCount}::double precision
+  ELSE NULL END`;
+
+const repositoryListSortExpressions = {
+  stars: repositories.stars,
+  name: sql`LOWER(${repositories.fullName})`,
+  forks: repositories.forks,
+  priority: watchedRepositoryPriority,
+  lastFetchedAt: repositories.lastFetchedAt,
+  starredAt: userWatchedRepositories.starredAt,
+  openPrCount: repositories.openPrCount,
+  externalPrRatio,
+  latestMergedPrAt: repositories.latestMergedPrAt,
+};
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => "\\" + character);
+}
 
 const activeRepositoryCollections = new Set<string>();
 
@@ -326,13 +355,69 @@ export const appRouter = router({
    * @description 获取已采集的仓库列表
    */
   getRepositories: authenticatedProcedure
-    .input(z.object({
-      limit: z.number().min(1).max(100).default(50),
-      offset: z.number().min(0).default(0),
-    }).default({}))
+    .input(repositoryListInputSchema.default({}))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
       const userId = await resolveRequestUserId(ctx);
+      const filters = [isRealGitHubRepository, eq(userWatchedRepositories.isArchived, false)];
+
+      if (input.groupId !== undefined) {
+        let groupIds: number[] | null;
+        if (input.includeSubgroups) {
+          groupIds = await listDescendantGroupIds(db, userId, input.groupId);
+        } else {
+          const [group] = await db
+            .select({ id: repositoryGroups.id })
+            .from(repositoryGroups)
+            .where(and(eq(repositoryGroups.id, input.groupId), eq(repositoryGroups.userId, userId)))
+            .limit(1);
+          groupIds = group ? [group.id] : null;
+        }
+        if (!groupIds) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
+        }
+        filters.push(exists(
+          db.select({ repoId: groupMembers.repoId })
+            .from(groupMembers)
+            .where(and(
+              eq(groupMembers.repoId, repositories.id),
+              inArray(groupMembers.groupId, groupIds),
+            )),
+        ));
+      }
+      if (input.search !== undefined) {
+        const pattern = "%" + escapeLike(input.search) + "%";
+        filters.push(or(
+          ilike(repositories.fullName, pattern),
+          ilike(repositories.description, pattern),
+          ilike(userWatchedRepositories.notes, pattern),
+        )!);
+      }
+      if (input.language !== undefined) {
+        filters.push(sql`LOWER(${repositories.language}) = LOWER(${input.language})`);
+      }
+      if (input.licenseStatus !== undefined) {
+        filters.push(eq(repositories.licenseStatus, input.licenseStatus));
+      }
+      if (input.minPriority !== undefined) {
+        filters.push(sql`${watchedRepositoryPriority} >= ${input.minPriority}`);
+      }
+      if (input.maxOpenPrs !== undefined) {
+        filters.push(isNotNull(repositories.openPrCount), lte(repositories.openPrCount, input.maxOpenPrs));
+      }
+      if (input.minExternalPrRatio !== undefined) {
+        filters.push(sql`${externalPrRatio} >= ${input.minExternalPrRatio}`);
+      }
+      if (input.hasAiPolicyFile !== undefined) {
+        const target = input.hasAiPolicyFile;
+        const suffixPattern = "%/" + escapeLike(target);
+        filters.push(isNotNull(repositories.aiPolicyFiles), sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(${repositories.aiPolicyFiles}) AS f(path)
+          WHERE LOWER(f.path) = LOWER(${target}) OR LOWER(f.path) LIKE LOWER(${suffixPattern}) ESCAPE ${"\\"}
+        )`);
+      }
+      const sortExpression = repositoryListSortExpressions[input.sortBy];
+      const sort = input.sortOrder === "asc" ? asc(sortExpression) : desc(sortExpression);
 
       const repos = await db
         .select({
@@ -344,6 +429,7 @@ export const appRouter = router({
           url: repositories.url,
           stars: repositories.stars,
           forks: repositories.forks,
+          priority: userWatchedRepositories.priority,
           openIssues: repositories.openIssues,
           openIssueCount: repositories.openIssueCount,
           openPrCount: repositories.openPrCount,
@@ -368,13 +454,14 @@ export const appRouter = router({
             eq(userWatchedRepositories.userId, userId),
           ),
         )
-        .where(and(isRealGitHubRepository, eq(userWatchedRepositories.isArchived, false)))
-        .orderBy(desc(repositories.stars))
+        .where(and(...filters))
+        .orderBy(sql`${sort} NULLS LAST`, desc(repositories.id))
         .limit(input.limit)
         .offset(input.offset);
 
       return repos.map((repo) => ({
         ...repo,
+        priority: repo.priority ?? 0,
         latestMergedPrAt: repo.latestMergedPrAt?.toISOString() ?? null,
         contributionSignalsFetchedAt: repo.contributionSignalsFetchedAt?.toISOString() ?? null,
         lastFetchedAt: repo.lastFetchedAt?.toISOString(),
@@ -399,6 +486,7 @@ export const appRouter = router({
         .select({
           repository: repositories,
           note: userWatchedRepositories.notes,
+          priority: userWatchedRepositories.priority,
         })
         .from(repositories)
         .innerJoin(
@@ -415,7 +503,7 @@ export const appRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${input.id} not found` });
       }
 
-      const { repository: repo, note } = repoList[0];
+      const { repository: repo, note, priority } = repoList[0];
 
       // 分块统计 - SQL 聚合，不加载向量数据
       const chunkStatsRows = await db
@@ -441,6 +529,7 @@ export const appRouter = router({
         owner: repo.owner,
         description: repo.description,
         note,
+        priority: priority ?? 0,
         url: repo.url,
         stars: repo.stars,
         forks: repo.forks,
@@ -500,30 +589,8 @@ export const appRouter = router({
    * @description 根据 ID 获取仓库的 Release 版本列表
    */
   getReleases: authenticatedProcedure
-    .input(z.object({
-      repoId: z.number(),
-      limit: z.number().min(1).max(50).default(10),
-    }))
-    .output(z.array(z.object({
-      id: z.string().regex(/^[1-9]\d*$/),
-      tagName: z.string(),
-      name: z.string(),
-      body: z.string().nullable(),
-      author: z.string(),
-      createdAt: z.string(),
-      publishedAt: z.string().nullable(),
-      htmlUrl: z.string(),
-      zipUrl: z.string().nullable(),
-      tarUrl: z.string().nullable(),
-      assets: z.array(z.object({
-        name: z.string(),
-        size: z.number(),
-        downloadCount: z.number(),
-        url: z.string(),
-        browserDownloadUrl: z.string(),
-      })),
-      isPrerelease: z.boolean(),
-    })))
+    .input(getRepositoryReleasesInputSchema)
+    .output(z.array(repositoryReleaseSchema))
     .query(async ({ ctx, input }) => {
       const db = ctx.db;
       const userId = await resolveRequestUserId(ctx);
@@ -632,6 +699,26 @@ export const appRouter = router({
           activeRepositoryCollections.delete(repoKey);
         }
       }
+    }),
+
+  updateRepoPriority: authenticatedProcedure
+    .input(updateRepoPriorityInputSchema)
+    .output(updateRepoPriorityResultSchema)
+    .mutation(async ({ ctx, input }) => {
+      const userId = await resolveRequestUserId(ctx);
+      const [updated] = await ctx.db
+        .update(userWatchedRepositories)
+        .set({ priority: input.priority, updatedAt: new Date() })
+        .where(and(
+          eq(userWatchedRepositories.userId, userId),
+          eq(userWatchedRepositories.repoId, input.repoId),
+          eq(userWatchedRepositories.isArchived, false),
+        ))
+        .returning({ repoId: userWatchedRepositories.repoId });
+      if (!updated) {
+        throw new TRPCError({ code: "NOT_FOUND", message: `Repository with ID ${input.repoId} not found` });
+      }
+      return { success: true, repoId: updated.repoId, priority: input.priority };
     }),
 
   // 更新仓库备注

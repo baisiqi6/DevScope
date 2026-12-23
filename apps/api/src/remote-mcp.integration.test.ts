@@ -2,6 +2,7 @@ import {
   auditEvents,
   createPersonalAccessToken,
   groupMembers,
+  releases,
   repositoryGroups,
   repositories,
   revokePersonalAccessToken,
@@ -9,7 +10,7 @@ import {
   userWatchedRepositories,
   type Db,
 } from "@devscope/db";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -167,5 +168,136 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
       targetId: writeA.pat.tokenPrefix,
       metadata: { tokenPrefix: writeA.pat.tokenPrefix, method: "POST", path: "/mcp" },
     })]);
+  });
+
+  it("combines repository filters, sorts each field in both directions, and isolates group membership", async () => {
+    const [root] = await db.insert(repositoryGroups).values({ name: "Filter root", userId: a.id }).returning();
+    const [child, foreign] = await db.insert(repositoryGroups).values([
+      { name: "Filter child", userId: a.id, parentId: root.id },
+      { name: "Foreign group", userId: b.id },
+    ]).returning();
+    const early = new Date("2026-08-17T00:00:00Z");
+    const late = new Date("2026-08-18T00:00:00Z");
+    const [first, second, third, archived] = await db.insert(repositories).values([
+      {
+        name: "first", stars: 8, forks: 4, language: "TypeScript", licenseStatus: "standard_open_source" as const,
+        openPrCount: 2, recentMergedPrCount: 4, recentExternalMergedPrCount: 3,
+        lastFetchedAt: early, latestMergedPrAt: early, aiPolicyFiles: ["docs/AI_POLICY.md"],
+      },
+      {
+        name: "Second", description: "A distinctive description", stars: 8, forks: 8, language: "Rust",
+        licenseStatus: "no_license" as const, openPrCount: 0, recentMergedPrCount: 4,
+        recentExternalMergedPrCount: 1, lastFetchedAt: late, latestMergedPrAt: late,
+        aiPolicyFiles: ["docs/AIXPOLICY.md"],
+      },
+      {
+        name: "third", stars: null, forks: null, recentMergedPrCount: 0, recentExternalMergedPrCount: 0,
+      },
+      { name: "archived", stars: 99 },
+    ].map((repo, index) => ({
+      ...repo, owner: "remote-mcp", fullName: "remote-mcp/" + repo.name,
+      url: "https://github.com/remote-mcp/" + repo.name, githubRepositoryId: String(840020 + index),
+    }))).returning();
+    await db.insert(userWatchedRepositories).values([
+      { userId: a.id, repoId: first.id, repoFullName: first.fullName, notes: "50%_\\Signal", starredAt: late, priority: 8 },
+      { userId: a.id, repoId: second.id, repoFullName: second.fullName, starredAt: early, priority: 4 },
+      { userId: a.id, repoId: third.id, repoFullName: third.fullName, priority: null },
+      { userId: a.id, repoId: archived.id, repoFullName: archived.fullName, priority: 100, isArchived: true },
+    ]);
+    await db.insert(groupMembers).values([
+      { groupId: root.id, repoId: first.id },
+      { groupId: child.id, repoId: first.id },
+      { groupId: child.id, repoId: second.id },
+      { groupId: child.id, repoId: third.id },
+      { groupId: root.id, repoId: archived.id },
+      { groupId: root.id, repoId: repoB.id },
+    ]);
+
+    const list = "devscope_list_repositories";
+    async function ids(filters: object = {}) {
+      const rows = toolData(await tool(readA.token, list, { groupId: root.id, ...filters })) as { id: number }[];
+      return rows.map(({ id }) => id);
+    }
+    expect(await ids()).toEqual([second.id, first.id, third.id]);
+    expect(await ids({ includeSubgroups: false })).toEqual([first.id]);
+    expect(await ids({
+      search: "50%_\\SIGNAL", language: "typescript", licenseStatus: "standard_open_source", minPriority: 8,
+      maxOpenPrs: 2, minExternalPrRatio: 0.75, hasAiPolicyFile: "ai_policy.md",
+      sortBy: "priority", sortOrder: "asc",
+    })).toEqual([first.id]);
+    expect(await ids({ search: "remote-mcp/SECOND" })).toEqual([second.id]);
+    expect(await ids({ search: "DISTINCTIVE DESCRIPTION" })).toEqual([second.id]);
+    expect(await ids({ search: "50%_\\Signa_" })).toEqual([]);
+    expect(await ids({ hasAiPolicyFile: "DOCS/ai_policy.md" })).toEqual([first.id]);
+    expect(await ids({ hasAiPolicyFile: "AI_POLICY.md" })).toEqual([first.id]);
+    expect(await ids({ hasAiPolicyFile: "AI%POLICY.md" })).toEqual([]);
+    expect(await ids({ maxOpenPrs: 0 })).toEqual([second.id]);
+    expect(await ids({ minExternalPrRatio: 0 })).toEqual([second.id, first.id]);
+    expect(await ids({ minPriority: 0 })).toEqual([second.id, first.id, third.id]);
+    expect(await ids({ limit: 1, offset: 1 })).toEqual([first.id]);
+    for (const includeSubgroups of [true, false]) {
+      expect(await tool(readA.token, list, { groupId: foreign.id, includeSubgroups }))
+        .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+      expect(await tool(readA.token, list, { groupId: 2147483647, includeSubgroups }))
+        .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+    }
+    for (const [sortBy, asc, desc] of [
+      ["stars", [second.id, first.id, third.id], [second.id, first.id, third.id]],
+      ["name", [first.id, second.id, third.id], [third.id, second.id, first.id]],
+      ["forks", [first.id, second.id, third.id], [second.id, first.id, third.id]],
+      ["priority", [third.id, second.id, first.id], [first.id, second.id, third.id]],
+      ["lastFetchedAt", [first.id, second.id, third.id], [second.id, first.id, third.id]],
+      ["starredAt", [second.id, first.id, third.id], [first.id, second.id, third.id]],
+      ["openPrCount", [second.id, first.id, third.id], [first.id, second.id, third.id]],
+      ["externalPrRatio", [second.id, first.id, third.id], [first.id, second.id, third.id]],
+      ["latestMergedPrAt", [first.id, second.id, third.id], [second.id, first.id, third.id]],
+    ] as const) {
+      expect(await ids({ sortBy, sortOrder: "asc" }), sortBy).toEqual(asc);
+      expect(await ids({ sortBy, sortOrder: "desc" }), sortBy).toEqual(desc);
+    }
+    expect(await ids({ sortBy: "name", sortOrder: "asc", limit: 1 })).toEqual([first.id]);
+    expect(await ids({ sortBy: "name", sortOrder: "asc", limit: 2, offset: 1 })).toEqual([second.id, third.id]);
+    expect(await ids({ sortBy: "name", sortOrder: "desc", limit: 1 })).toEqual([third.id]);
+    expect(await ids({ sortBy: "name", sortOrder: "desc", limit: 2, offset: 1 })).toEqual([second.id, first.id]);
+  });
+
+  it("allows Release reads and requires write scope to change a tenant's own repository priority", async () => {
+    const sharedWithB = { userId: b.id, repoId: repoA.id, repoFullName: repoA.fullName, priority: 17 };
+    await db.insert(userWatchedRepositories).values(sharedWithB);
+    const releaseId = 9007199254740993n;
+    await db.insert(releases).values({
+      repoId: repoA.id, id: releaseId, tagName: "v1", name: "Release", author: "maintainer",
+      createdAt: new Date("2026-08-18T00:00:00Z"),
+      url: "https://api.github.com/repos/remote-mcp/a/releases/" + releaseId,
+      htmlUrl: "https://github.com/remote-mcp/a/releases/tag/v1", assets: [],
+    });
+    const write = await createPersonalAccessToken(db, { userId: a.id, pepper, label: "Priority writer", scope: "write" });
+    const releasesTool = "devscope_get_repository_releases";
+    const priorityTool = "devscope_update_repo_priority";
+    const args = { repoId: repoA.id, priority: 42 };
+    expect(toolData(await tool(readA.token, releasesTool, { repoId: repoA.id, limit: 1 })))
+      .toEqual([expect.objectContaining({ id: releaseId.toString(), publishedAt: null })]);
+    expect(await tool(readA.token, releasesTool, { repoId: repoB.id }))
+      .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+    expect(await tool(readA.token, priorityTool, args))
+      .toMatchObject({ isError: true, content: [{ text: "Forbidden" }] });
+    expect(await audit("pat.scope_denied")).toContainEqual(expect.objectContaining({
+      actorUserId: a.id, targetId: String(readA.pat.id),
+      metadata: { reason: "write_scope_required", method: "POST", path: "/trpc/updateRepoPriority" },
+    }));
+    expect(toolData(await tool(write.token, priorityTool, args))).toEqual({ success: true, ...args });
+    expect(await tool(write.token, priorityTool, { ...args, repoId: repoB.id }))
+      .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+    const get = "devscope_get_repository";
+    expect(toolData(await tool(readA.token, get, { repoId: repoA.id }))).toMatchObject({ priority: 42 });
+    expect(toolData(await tool(readB.token, get, { repoId: repoA.id }))).toMatchObject({ priority: 17 });
+
+    const watchedByA = and(eq(userWatchedRepositories.userId, a.id), eq(userWatchedRepositories.repoId, repoA.id));
+    await db.update(userWatchedRepositories).set({ isArchived: true }).where(watchedByA);
+    expect(await tool(write.token, priorityTool, { ...args, priority: 99 }))
+      .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+    const [archivedWatch] = await db.select({ priority: userWatchedRepositories.priority })
+      .from(userWatchedRepositories).where(watchedByA);
+    expect(archivedWatch.priority).toBe(42);
   });
 });

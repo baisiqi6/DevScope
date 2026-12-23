@@ -655,6 +655,7 @@ export const repositoryContributionSignalsFields = {
 
 export const repositorySchema = z.object({
   ...repositoryContributionSignalsFields,
+  priority: z.number().int().min(0).max(100).optional(),
   /** 仓库唯一标识 */
   id: z.number(),
   /** GitHub 仓库全名 (owner/repo) */
@@ -711,6 +712,7 @@ export type ChunkStats = z.infer<typeof chunkStatsSchema>;
  */
 export const repositoryDetailSchema = z.object({
   ...repositoryContributionSignalsFields,
+  priority: z.number().int().min(0).max(100).optional(),
   /** 仓库唯一标识 */
   id: z.number(),
   /** GitHub 仓库全名 (owner/repo) */
@@ -751,6 +753,66 @@ export const repositoryDetailSchema = z.object({
 
 /** 仓库详情类型 */
 export type RepositoryDetail = z.infer<typeof repositoryDetailSchema>;
+
+export const repositoryListSortBySchema = z.enum([
+  "stars", "name", "forks", "priority", "lastFetchedAt", "starredAt", "openPrCount",
+  "externalPrRatio", "latestMergedPrAt",
+]);
+
+export const repositoryListSortOrderSchema = z.enum(["asc", "desc"]);
+
+export const repositoryListInputSchema = z.object({
+  limit: z.number().int().min(1).max(100).default(50),
+  offset: z.number().int().min(0).default(0),
+  search: z.string().trim().min(1).max(200).optional(),
+  language: z.string().trim().min(1).max(100).optional(),
+  groupId: z.number().int().positive().optional(),
+  includeSubgroups: z.boolean().default(true),
+  licenseStatus: repositoryLicenseStatusSchema.optional(),
+  minPriority: z.number().int().min(0).max(100).optional(),
+  maxOpenPrs: z.number().int().min(0).optional(),
+  minExternalPrRatio: z.number().min(0).max(1).optional(),
+  hasAiPolicyFile: z.string().trim().min(1).max(120).optional(),
+  sortBy: repositoryListSortBySchema.default("stars"),
+  sortOrder: repositoryListSortOrderSchema.default("desc"),
+});
+
+export const updateRepoPriorityInputSchema = z.object({
+  repoId: z.number().int().positive(),
+  priority: z.number().int().min(0).max(100),
+});
+
+export const updateRepoPriorityResultSchema = updateRepoPriorityInputSchema.extend({
+  success: z.literal(true),
+});
+
+export const repositoryReleaseAssetSchema = z.object({
+  name: z.string(),
+  size: z.number(),
+  downloadCount: z.number(),
+  url: z.string(),
+  browserDownloadUrl: z.string(),
+});
+
+export const repositoryReleaseSchema = z.object({
+  id: z.string().regex(/^[1-9]\d*$/),
+  tagName: z.string(),
+  name: z.string(),
+  body: z.string().nullable(),
+  author: z.string(),
+  createdAt: z.string(),
+  publishedAt: z.string().nullable(),
+  htmlUrl: z.string(),
+  zipUrl: z.string().nullable(),
+  tarUrl: z.string().nullable(),
+  assets: z.array(repositoryReleaseAssetSchema),
+  isPrerelease: z.boolean(),
+});
+
+export const getRepositoryReleasesInputSchema = z.object({
+  repoId: z.number().int().positive(),
+  limit: z.number().int().min(1).max(50).default(10),
+});
 
 // ============================================================================
 // 语义搜索类型 (Semantic Search Types)

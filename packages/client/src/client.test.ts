@@ -103,13 +103,47 @@ describe("DevScope Client 新增方法", () => {
     expect(result).toEqual({ success: true });
   });
 
+  it("forwards repository filters and keeps release IDs lossless on the query transport", async () => {
+    const release = {
+      id: "9007199254740993", tagName: "v1", name: "First", body: null, author: "maintainer",
+      createdAt: "2026-01-01", publishedAt: null, htmlUrl: "https://example.com/releases/v1",
+      zipUrl: null, tarUrl: null, assets: [], isPrerelease: false,
+    };
+    const priority = { success: true, repoId: 7, priority: 100 };
+    const fetch = createMockFetch({
+      getRepositories: [], getReleases: [release], updateRepoPriority: priority,
+    });
+    const client = createDevScopeClient({ baseUrl: "http://localhost:3100", fetch });
+    const filters = {
+      search: "repo", language: "TypeScript", groupId: 2, includeSubgroups: false,
+      licenseStatus: "source_available", minPriority: 0, maxOpenPrs: 0, minExternalPrRatio: 0.25,
+      hasAiPolicyFile: "AGENTS.md", sortBy: "externalPrRatio", sortOrder: "asc",
+    } as const;
+    await expect(client.listRepositories(filters)).resolves.toEqual([]);
+    await expect(client.getRepositoryReleases(7)).resolves.toEqual([release]);
+    await expect(client.updateRepoPriority(7, 100)).resolves.toEqual(priority);
+    const [listCall, releaseCall, priorityCall] = vi.mocked(fetch).mock.calls;
+    expect(JSON.parse(new URL(String(listCall[0])).searchParams.get("input")!))
+      .toEqual({ "0": { ...filters, limit: 50, offset: 0 } });
+    expect(JSON.parse(new URL(String(releaseCall[0])).searchParams.get("input")!))
+      .toEqual({ "0": { repoId: 7, limit: 10 } });
+    expect(priorityCall[1]?.method).toBe("POST");
+    expect(JSON.parse(String(priorityCall[1]?.body))).toEqual({ "0": { repoId: 7, priority: 100 } });
+
+    await expect(client.updateRepoPriority(7, 101)).rejects.toThrow();
+    await expect(client.getRepositoryReleases(7, 2.5)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const invalid = createClientWithMockFetch({ getReleases: [{ ...release, id: 42 }] });
+    await expect(invalid.getRepositoryReleases(7)).rejects.toThrow();
+  });
+
   it("preserves contribution signals in list and detail, including missing and null values", async () => {
     const summary = {
       id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
       url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
       licenseStatus: "unknown" as const,
     };
-    const collected = { ...summary, ...contributionSignals };
+    const collected = { ...summary, ...contributionSignals, priority: 42 };
     const uncollected = { ...summary, id: 2, openIssueCount: null, contributionSignalsFetchedAt: null };
     const legacy = { ...summary, id: 3 };
     const detail = {

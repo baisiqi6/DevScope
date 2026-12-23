@@ -93,9 +93,10 @@ describe.each(["single-user", "invite-beta"] as const)("remote MCP in %s", (mode
     const listed = await rpc(app, "tools/list", {}, headers);
     expect(listed.statusCode).toBe(200);
     const tools = listed.json<{ result: { tools: { name: string }[] } }>().result.tools.map(({ name }) => name);
-    expect(tools).toHaveLength(39);
+    expect(tools).toHaveLength(41);
     expect(tools).toEqual(expect.arrayContaining([
       "devscope_health", "devscope_list_repositories", "devscope_get_repository", "devscope_update_repo_note",
+      "devscope_update_repo_priority", "devscope_get_repository_releases",
     ]));
 
     const called = await rpc(app, "tools/call", { name: "devscope_health", arguments: {} }, headers);

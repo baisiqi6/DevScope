@@ -183,6 +183,7 @@ export const groupsRouter = router({
                 url: repositories.url,
                 stars: repositories.stars,
                 forks: repositories.forks,
+                priority: userWatchedRepositories.priority,
                 openIssues: repositories.openIssues,
                 openIssueCount: repositories.openIssueCount,
                 openPrCount: repositories.openPrCount,
@@ -222,6 +223,7 @@ export const groupsRouter = router({
               const repo = reposById.get(member.repoId)!;
               return {
                 ...repo,
+                priority: repo.priority ?? 0,
                 lastFetchedAt: repo.lastFetchedAt?.toISOString() ?? null,
                 latestMergedPrAt: repo.latestMergedPrAt?.toISOString() ?? null,
                 contributionSignalsFetchedAt: repo.contributionSignalsFetchedAt?.toISOString() ?? null,
@@ -618,6 +620,7 @@ export const groupsQueryRouter = router({
         url: repositories.url,
         stars: repositories.stars,
         forks: repositories.forks,
+        priority: userWatchedRepositories.priority,
         openIssues: repositories.openIssues,
         openIssueCount: repositories.openIssueCount,
         openPrCount: repositories.openPrCount,
@@ -657,6 +660,7 @@ export const groupsQueryRouter = router({
 
     return repos.map((repo) => ({
       ...repo,
+      priority: repo.priority ?? 0,
       latestMergedPrAt: repo.latestMergedPrAt?.toISOString() ?? null,
       contributionSignalsFetchedAt: repo.contributionSignalsFetchedAt?.toISOString() ?? null,
     }));

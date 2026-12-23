@@ -11,7 +11,8 @@ import { useEffect, useState } from 'react';
 import { Button } from './ui/button';
 import { ArrowUp, ArrowDown } from 'lucide-react';
 
-export type SortBy = 'name' | 'stars' | 'forks' | 'updatedAt' | 'followedAt';
+export type SortBy = 'name' | 'stars' | 'forks' | 'priority' | 'updatedAt' | 'followedAt'
+  | 'openPrCount' | 'externalPrRatio' | 'latestMergedPrAt';
 export type SortOrder = 'asc' | 'desc';
 
 interface SortOption {
@@ -23,8 +24,12 @@ const sortOptions: SortOption[] = [
   { value: 'name', label: '名称' },
   { value: 'stars', label: 'Star' },
   { value: 'forks', label: 'Fork' },
+  { value: 'priority', label: '优先级' },
   { value: 'updatedAt', label: '最近采集' },
   { value: 'followedAt', label: '最近关注' },
+  { value: 'openPrCount', label: '开放 PR' },
+  { value: 'externalPrRatio', label: '外部 PR 占比' },
+  { value: 'latestMergedPrAt', label: '最近合并 PR' },
 ];
 
 interface SortControlProps {
@@ -81,8 +86,8 @@ export function useSortPreferences(
   useEffect(() => {
     const savedSortBy = localStorage.getItem('repository-sort-by') as SortBy | null;
     const savedOrder = localStorage.getItem('repository-sort-order') as SortOrder | null;
-    if (savedSortBy) setSortBy(savedSortBy);
-    if (savedOrder) setOrder(savedOrder);
+    if (savedSortBy && sortOptions.some(({ value }) => value === savedSortBy)) setSortBy(savedSortBy);
+    if (savedOrder === 'asc' || savedOrder === 'desc') setOrder(savedOrder);
   }, []);
 
   const handleSetSortBy = (value: SortBy) => {
@@ -99,49 +104,58 @@ export function useSortPreferences(
   return { sortBy, order, setSortBy: handleSetSortBy, toggleOrder: handleToggleOrder };
 }
 
-/**
- * Sort repositories based on the given criteria
- */
-export function sortRepositories<
-  T extends {
-    id?: number;
-    name?: string;
-    owner?: string;
-    stars?: number;
-    forks?: number;
-    lastFetchedAt?: string | null;
-    starredAt?: string | null;
-  },
->(repositories: T[], sortBy: SortBy, order: SortOrder): T[] {
-  const sorted = [...repositories].sort((a, b) => {
-    let comparison = 0;
+interface SortableRepository {
+  id?: number;
+  name?: string;
+  owner?: string;
+  stars?: number | null;
+  forks?: number | null;
+  priority?: number | null;
+  lastFetchedAt?: string | null;
+  starredAt?: string | null;
+  openPrCount?: number | null;
+  recentMergedPrCount?: number | null;
+  recentExternalMergedPrCount?: number | null;
+  latestMergedPrAt?: string | null;
+}
 
-    switch (sortBy) {
-      case 'name':
-        const aName = `${a.owner}/${a.name}`.toLowerCase();
-        const bName = `${b.owner}/${b.name}`.toLowerCase();
-        comparison = aName.localeCompare(bName);
-        break;
-      case 'stars':
-        comparison = (a.stars || 0) - (b.stars || 0);
-        break;
-      case 'forks':
-        comparison = (a.forks || 0) - (b.forks || 0);
-        break;
-      case 'updatedAt':
-        const aTime = a.lastFetchedAt ? new Date(a.lastFetchedAt).getTime() : 0;
-        const bTime = b.lastFetchedAt ? new Date(b.lastFetchedAt).getTime() : 0;
-        comparison = aTime - bTime;
-        break;
-      case 'followedAt':
-        const aFollowed = a.starredAt ? new Date(a.starredAt).getTime() : 0;
-        const bFollowed = b.starredAt ? new Date(b.starredAt).getTime() : 0;
-        comparison = aFollowed - bFollowed;
-        break;
+function sortValue(repo: SortableRepository, sortBy: Exclude<SortBy, 'name'>): number | null | undefined {
+  switch (sortBy) {
+    case 'priority':
+      return repo.priority ?? 0;
+    case 'updatedAt':
+      return repo.lastFetchedAt ? Date.parse(repo.lastFetchedAt) : null;
+    case 'followedAt':
+      return repo.starredAt ? Date.parse(repo.starredAt) : null;
+    case 'latestMergedPrAt':
+      return repo.latestMergedPrAt ? Date.parse(repo.latestMergedPrAt) : null;
+    case 'externalPrRatio':
+      return repo.recentMergedPrCount && repo.recentMergedPrCount > 0 && repo.recentExternalMergedPrCount != null
+        ? repo.recentExternalMergedPrCount / repo.recentMergedPrCount
+        : null;
+    default:
+      return repo[sortBy];
+  }
+}
+
+export function sortRepositories<T extends SortableRepository>(
+  repositories: T[],
+  sortBy: SortBy,
+  order: SortOrder,
+): T[] {
+  const direction = order === 'asc' ? 1 : -1;
+  return [...repositories].sort((a, b) => {
+    const byId = (b.id ?? 0) - (a.id ?? 0);
+    if (sortBy === 'name') {
+      const aName = (a.owner + '/' + a.name).toLowerCase();
+      const bName = (b.owner + '/' + b.name).toLowerCase();
+      return direction * aName.localeCompare(bName) || byId;
     }
 
-    return order === 'asc' ? comparison : -comparison;
+    const aValue = sortValue(a, sortBy);
+    const bValue = sortValue(b, sortBy);
+    if (aValue == null) return bValue == null ? byId : 1;
+    if (bValue == null) return -1;
+    return direction * (aValue - bValue) || byId;
   });
-
-  return sorted;
 }
