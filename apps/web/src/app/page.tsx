@@ -1,9 +1,8 @@
 ﻿'use client';
 
-import { useMemo, useState, useCallback } from 'react';
-import { skipToken } from '@tanstack/react-query';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import type { CreateGroupInput, Repository, RepositoryGroupTreeNode } from '@devscope/shared';
+import type { CreateGroupInput, Repository, RepositoryLicenseStatus } from '@devscope/shared';
 import { trpc } from '@/lib/trpc';
 import { RepositoryCard } from '@/components/repository-card';
 import { CollectForm } from '@/components/collect-form';
@@ -13,9 +12,10 @@ import { SortControl, sortRepositories, useSortPreferences } from '@/components/
 import { GroupTabs } from '@/components/group-tabs';
 import { CreateGroupDialog } from '@/components/create-group-dialog';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { AnimatedBackground } from '@/components/animated-background';
 import { Plus, RefreshCw, Star, X } from 'lucide-react';
-import { findGroupInTree, flattenGroupTree } from '@/lib/group-tree';
+import { findGroupInTree } from '@/lib/group-tree';
 
 function dedupeRepositories<T extends { id: number }>(repos: T[]): T[] {
   return Array.from(new Map(repos.map((repo) => [repo.id, repo])).values());
@@ -30,6 +30,7 @@ function normalizeRepository(repo: {
   url: string;
   stars?: number | null;
   forks?: number | null;
+  priority?: number | null;
   openIssues?: number | null;
   openIssueCount?: Repository['openIssueCount'];
   openPrCount?: Repository['openPrCount'];
@@ -54,6 +55,7 @@ function normalizeRepository(repo: {
     url: repo.url,
     stars: repo.stars ?? 0,
     forks: repo.forks ?? 0,
+    priority: repo.priority ?? 0,
     openIssues: repo.openIssues ?? 0,
     openIssueCount: repo.openIssueCount ?? null,
     openPrCount: repo.openPrCount ?? null,
@@ -78,32 +80,63 @@ function normalizeRepository(repo: {
   };
 }
 
+const PAGE_SIZE = 50;
+const defaultListInput = { limit: PAGE_SIZE, offset: 0, sortBy: 'stars', sortOrder: 'desc', includeSubgroups: true } as const;
+const licenseLabels: Record<RepositoryLicenseStatus, string> = {
+  standard_open_source: '标准开源',
+  source_available: '源码可见',
+  no_license: '无许可证',
+  unknown: '未知',
+};
+const filterSelectClass = 'h-9 w-full rounded-md border border-input bg-background px-2 text-sm';
+
+interface RepositoryFilters {
+  search?: string;
+  language?: string;
+  licenseStatus?: RepositoryLicenseStatus;
+  minPriority?: number;
+  maxOpenPrs?: number;
+  minExternalPrRatio?: number;
+  hasAiPolicyFile?: string;
+}
+
 export default function HomePage() {
   const router = useRouter();
+  const trpcUtils = trpc.useUtils();
   const [activePanel, setActivePanel] = useState<'collect' | 'following' | null>(null);
   const [viewMode, setViewMode] = useViewMode('list');
   const { sortBy, order, setSortBy, toggleOrder } = useSortPreferences('stars', 'desc');
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [isUngroupedSelected, setIsUngroupedSelected] = useState(false);
   const [showCreateGroupDialog, setShowCreateGroupDialog] = useState(false);
-  const [repoLimit, setRepoLimit] = useState(50);
+  const [filters, setFilters] = useState<RepositoryFilters>({});
+  const [includeSubgroups, setIncludeSubgroups] = useState(true);
+  const [offset, setOffset] = useState(0);
+  const serverSortBy = sortBy === 'updatedAt' ? 'lastFetchedAt'
+    : sortBy === 'followedAt' ? 'starredAt' : sortBy;
 
   const {
     data: repositories,
     isLoading,
     error,
     refetch,
-  } = trpc.getRepositories.useQuery(
-    { limit: repoLimit, offset: 0 },
-    {
-      enabled: true,
-      refetchOnWindowFocus: false,
-    }
-  );
+  } = trpc.getRepositories.useQuery({
+    ...filters,
+    limit: PAGE_SIZE,
+    offset,
+    groupId: selectedGroupId ?? undefined,
+    includeSubgroups: selectedGroupId === null || includeSubgroups,
+    sortBy: serverSortBy,
+    sortOrder: order,
+  }, {
+    enabled: !isUngroupedSelected,
+    refetchOnWindowFocus: false,
+  });
 
-  const loadMore = useCallback(() => {
-    setRepoLimit((prev) => prev + 50);
-  }, []);
+  // 全部仓库 tab 的计数沿用默认列表首批，分组和筛选不会改写它。
+  const { data: defaultRepositories } = trpc.getRepositories.useQuery(defaultListInput, {
+    refetchOnWindowFocus: false,
+  });
 
   const {
     data: groups = [],
@@ -114,23 +147,10 @@ export default function HomePage() {
     refetchOnWindowFocus: false,
   });
 
-  const { data: ungroupedRepos = [], refetch: refetchUngrouped } =
+  const { data: ungroupedRepos, isLoading: isUngroupedLoading, error: ungroupedError, refetch: refetchUngrouped } =
     trpc.groupsQuery.getUngroupedRepos.useQuery(undefined, {
-      enabled: true,
       refetchOnWindowFocus: false,
     });
-
-  const selectedGroupQueryInput =
-    selectedGroupId !== null ? { groupId: selectedGroupId } : skipToken;
-
-  const {
-    data: selectedGroup,
-    isLoading: isSelectedGroupLoading,
-    error: selectedGroupError,
-    refetch: refetchSelectedGroup,
-  } = trpc.groups.getAggregateWithMembers.useQuery(selectedGroupQueryInput, {
-    refetchOnWindowFocus: false,
-  });
 
   const createGroupMutation = trpc.groups.create.useMutation({
     onSuccess: async () => {
@@ -139,67 +159,45 @@ export default function HomePage() {
     },
   });
 
-  const uniqueRepositories = useMemo<Repository[]>(
-    () => dedupeRepositories((repositories ?? []).map(normalizeRepository)),
-    [repositories]
-  );
-  const flatGroups = useMemo(() => flattenGroupTree(groups), [groups]);
-  const groupById = useMemo(
-    () => new Map(flatGroups.map(({ group }) => [group.id, group])),
-    [flatGroups],
-  );
+  const sortedRepositories = useMemo(() => {
+    const repos = isUngroupedSelected ? ungroupedRepos : repositories;
+    const displayed = dedupeRepositories((repos ?? []).map(normalizeRepository));
+    return isUngroupedSelected ? sortRepositories(displayed, sortBy, order) : displayed;
+  }, [isUngroupedSelected, ungroupedRepos, repositories, sortBy, order]);
 
-  const uniqueUngroupedRepos = useMemo<Repository[]>(
-    () => dedupeRepositories(ungroupedRepos.map(normalizeRepository)),
-    [ungroupedRepos]
-  );
+  const currentGroupName = selectedGroupId !== null
+    ? findGroupInTree(groups, selectedGroupId)?.name ?? '分组仓库'
+    : isUngroupedSelected ? '未分组仓库' : '全部仓库';
 
-  const selectedGroupRepositories = useMemo<Repository[]>(() => {
-    if (!selectedGroup) {
-      return [];
-    }
+  const pageError = groupsError ?? (isUngroupedSelected ? ungroupedError : error);
+  const isListLoading = isUngroupedSelected ? isUngroupedLoading : isLoading;
+  const isEmptyPage = !isUngroupedSelected && offset > 0 && !isListLoading && !pageError && sortedRepositories.length === 0;
 
-    return dedupeRepositories(
-      selectedGroup.members.map((member) => normalizeRepository(member.repository))
-    );
-  }, [selectedGroup]);
+  const handleFilter = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = (name: string) => String(fields.get(name) ?? '').trim() || undefined;
+    const number = (name: string) => {
+      const value = text(name);
+      return value === undefined ? undefined : Number(value);
+    };
+    setFilters({
+      search: text('search'),
+      language: text('language'),
+      licenseStatus: text('licenseStatus') as RepositoryLicenseStatus | undefined,
+      minPriority: number('minPriority'),
+      maxOpenPrs: number('maxOpenPrs'),
+      minExternalPrRatio: number('minExternalPrRatio'),
+      hasAiPolicyFile: text('hasAiPolicyFile'),
+    });
+    setOffset(0);
+  };
 
-  const displayedRepositories = useMemo<Repository[]>(() => {
-    if (selectedGroupId !== null) {
-      return selectedGroupRepositories;
-    }
-
-    if (isUngroupedSelected) {
-      return uniqueUngroupedRepos;
-    }
-
-    return uniqueRepositories;
-  }, [
-    isUngroupedSelected,
-    selectedGroupId,
-    selectedGroupRepositories,
-    uniqueRepositories,
-    uniqueUngroupedRepos,
-  ]);
-
-  const sortedRepositories = useMemo(
-    () => sortRepositories(displayedRepositories, sortBy, order),
-    [displayedRepositories, sortBy, order]
-  );
-
-  const currentGroupName =
-    selectedGroupId !== null
-      ? (selectedGroup?.group.name ??
-        findGroupInTree(groups, selectedGroupId)?.name ??
-        '\u5206\u7ec4\u4ed3\u5e93')
-      : isUngroupedSelected
-        ? '未分组仓库'
-        : '\u5168\u90e8\u4ed3\u5e93';
-
-  const totalRepoCount = uniqueRepositories.length;
-  const ungroupedRepoCount = uniqueUngroupedRepos.length;
-  const pageError = error ?? groupsError ?? selectedGroupError;
-  const isListLoading = isLoading || (selectedGroupId !== null && isSelectedGroupLoading);
+  const resetFilters = () => {
+    setFilters({});
+    setIncludeSubgroups(true);
+    setOffset(0);
+  };
 
   const handleViewDetails = (id: number) => {
     router.push(`/repository/${id}`);
@@ -207,10 +205,9 @@ export default function HomePage() {
 
   const handleCollected = () => {
     void Promise.all([
-      refetch(),
+      trpcUtils.getRepositories.invalidate(),
       refetchGroups(),
       refetchUngrouped(),
-      selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
     ]);
   };
 
@@ -220,27 +217,13 @@ export default function HomePage() {
   };
 
   const handleRetry = () => {
-    void Promise.all([
-      refetch(),
-      refetchGroups(),
-      refetchUngrouped(),
-      selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
-    ]);
+    void Promise.all([refetchGroups(), isUngroupedSelected ? refetchUngrouped() : refetch()]);
   };
 
-  const handleSelectAll = () => {
-    setSelectedGroupId(null);
-    setIsUngroupedSelected(false);
-  };
-
-  const handleSelectUngrouped = () => {
-    setSelectedGroupId(null);
-    setIsUngroupedSelected(true);
-  };
-
-  const handleSelectGroup = (group: RepositoryGroupTreeNode) => {
-    setSelectedGroupId(group.id);
-    setIsUngroupedSelected(false);
+  const handleSelectScope = (groupId: number | null, ungrouped = false) => {
+    setSelectedGroupId(groupId);
+    setIsUngroupedSelected(ungrouped);
+    setOffset(0);
   };
 
   const handleCreateGroup = (input: CreateGroupInput) => {
@@ -314,11 +297,11 @@ export default function HomePage() {
             groups={groups}
             selectedGroupId={selectedGroupId}
             isUngroupedSelected={isUngroupedSelected}
-            totalRepoCount={totalRepoCount}
-            ungroupedRepoCount={ungroupedRepoCount}
-            onSelectAll={handleSelectAll}
-            onSelectUngrouped={handleSelectUngrouped}
-            onSelectGroup={handleSelectGroup}
+            totalRepoCount={defaultRepositories?.length ?? 0}
+            ungroupedRepoCount={ungroupedRepos?.length ?? 0}
+            onSelectAll={() => handleSelectScope(null)}
+            onSelectUngrouped={() => handleSelectScope(null, true)}
+            onSelectGroup={(group) => handleSelectScope(group.id)}
             onCreateGroup={() => setShowCreateGroupDialog(true)}
           />
 
@@ -335,12 +318,90 @@ export default function HomePage() {
               <SortControl
                 value={sortBy}
                 order={order}
-                onSortChange={setSortBy}
-                onOrderToggle={toggleOrder}
+                onSortChange={(value) => {
+                  setSortBy(value);
+                  setOffset(0);
+                }}
+                onOrderToggle={() => {
+                  toggleOrder();
+                  setOffset(0);
+                }}
               />
               <ViewModeToggle value={viewMode} onChange={setViewMode} />
             </div>
           </div>
+
+          <details className="command-surface mb-4 p-3" hidden={isUngroupedSelected}>
+            <summary className="cursor-pointer text-sm font-medium">
+              仓库筛选 {Object.values(filters).some((value) => value !== undefined) && '· 已启用'}
+            </summary>
+            <form onSubmit={handleFilter} onReset={resetFilters} className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1 text-xs">
+                <span>关键词</span>
+                <Input name="search" maxLength={200} placeholder="仓库名、描述或备注" />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>语言</span>
+                <Input name="language" maxLength={100} placeholder="例如 TypeScript" />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>许可证状态</span>
+                <select name="licenseStatus" className={filterSelectClass}>
+                  <option value="">不限</option>
+                  {Object.entries(licenseLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>最低优先级</span>
+                <Input name="minPriority" type="number" min={0} max={100} placeholder="不限" />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>最大 Open PR</span>
+                <Input name="maxOpenPrs" type="number" min={0} max={Number.MAX_SAFE_INTEGER} placeholder="不限" />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>最低外部 PR 占比</span>
+                <select name="minExternalPrRatio" className={filterSelectClass}>
+                  <option value="">不限</option>
+                  <option value="0.25">≥25%</option>
+                  <option value="0.5">≥50%</option>
+                  <option value="0.75">≥75%</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>AI 规则文件</span>
+                <select name="hasAiPolicyFile" className={filterSelectClass}>
+                  <option value="">不限</option>
+                  {['AGENTS.md', 'AI_POLICY.md', 'CLAUDE.md', 'CONTRIBUTING.md'].map((file) => (
+                    <option key={file} value={file}>{file}</option>
+                  ))}
+                </select>
+              </label>
+              {selectedGroupId !== null && (
+                <label className="space-y-1 text-xs">
+                  <span>分组范围</span>
+                  <select
+                    className={filterSelectClass}
+                    value={includeSubgroups ? 'aggregate' : 'direct'}
+                    onChange={(event) => {
+                      setIncludeSubgroups(event.target.value === 'aggregate');
+                      setOffset(0);
+                    }}
+                  >
+                    <option value="aggregate">含子分组</option>
+                    <option value="direct">仅直接成员</option>
+                  </select>
+                </label>
+              )}
+              <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
+                <Button type="submit" size="sm">应用筛选</Button>
+                <Button type="reset" size="sm" variant="outline">重置筛选</Button>
+              </div>
+            </form>
+          </details>
+          {isUngroupedSelected && (
+            <p className="mb-4 text-xs text-muted-foreground">仓库筛选适用于全部仓库和指定分组。</p>
+          )}
 
           {isListLoading && (
             <div aria-busy="true" aria-label="正在加载仓库" className="space-y-2">
@@ -370,14 +431,25 @@ export default function HomePage() {
 
           {!isListLoading && !pageError && sortedRepositories.length === 0 && (
             <div className="command-surface border-dashed px-4 py-10 text-center">
-              <p className="font-medium">当前范围内还没有仓库</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                采集一个 GitHub 仓库，或切换到其他分组查看。
-              </p>
-              <Button className="mt-4" onClick={() => setActivePanel('collect')}>
-                <Plus />
-                采集仓库
-              </Button>
+              {isEmptyPage ? (
+                <>
+                  <p className="font-medium">当前页没有更多仓库</p>
+                  <Button variant="outline" className="mt-4" onClick={() => setOffset(offset - PAGE_SIZE)}>
+                    返回上一页
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <p className="font-medium">当前范围内还没有仓库</p>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    采集一个 GitHub 仓库，或切换到其他分组查看。
+                  </p>
+                  <Button className="mt-4" onClick={() => setActivePanel('collect')}>
+                    <Plus />
+                    采集仓库
+                  </Button>
+                </>
+              )}
             </div>
           )}
 
@@ -394,26 +466,21 @@ export default function HomePage() {
                     repository={repo}
                     onViewDetails={handleViewDetails}
                     viewMode={viewMode}
-                    groups={selectedGroup?.members
-                      .find((member) => member.repoId === repo.id)
-                      ?.memberships
-                      .flatMap((membership) => {
-                        const group = groupById.get(membership.groupId);
-                        return group ? [group] : [];
-                      }) ?? []}
                   />
                 ))}
               </div>
-              {selectedGroupId === null &&
-                !isUngroupedSelected &&
-                (repositories?.length ?? 0) >= repoLimit && (
-                  <div className="mt-6 text-center">
-                    <Button variant="outline" onClick={loadMore}>
-                      加载更多
-                    </Button>
-                  </div>
-                )}
             </>
+          )}
+          {!isUngroupedSelected && !isEmptyPage && (offset > 0 || repositories?.length === PAGE_SIZE) && (
+            <nav aria-label="仓库分页" className="mt-6 flex items-center justify-center gap-3">
+              <Button variant="outline" onClick={() => setOffset(offset - PAGE_SIZE)} disabled={offset === 0}>
+                上一页
+              </Button>
+              <span className="text-sm text-muted-foreground">第 {offset / PAGE_SIZE + 1} 页</span>
+              <Button variant="outline" onClick={() => setOffset(offset + PAGE_SIZE)} disabled={repositories?.length !== PAGE_SIZE}>
+                下一页
+              </Button>
+            </nav>
           )}
         </section>
       </div>

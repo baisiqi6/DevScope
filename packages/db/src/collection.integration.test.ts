@@ -8,6 +8,7 @@ import {
   applySbomBackfillIfCurrent,
   claimRepositoryEmbeddingSnapshot,
   commitRepositoryCollectionSnapshot,
+  getReleasesByRepoId,
   markEmbeddingFailedForVersion,
   poolRepositoryEmbeddingForCurrentVersion,
   reconcileRepositoryEmbeddingStatus,
@@ -127,6 +128,24 @@ describeIntegration("atomic repository collection on PostgreSQL", () => {
   afterAll(async () => {
     await clean();
     await pool.end();
+  });
+
+  it("sorts releases by publication date with creation fallback and descending ID ties", async () => {
+    const newest = new Date("2026-08-20T00:00:00Z");
+    const older = new Date("2026-08-19T00:00:00Z");
+    const result = await commitRepositoryCollectionSnapshot(db, snapshot("820019", "R", {
+      releases: {
+        status: "success",
+        items: [
+          { ...release(9007199254740993n, "published"), publishedAt: newest },
+          { ...release(9007199254740994n, "fallback"), publishedAt: null, createdAt: newest },
+          { ...release(9007199254740995n, "older"), publishedAt: older, createdAt: newest },
+        ],
+      },
+    }));
+
+    expect((await getReleasesByRepoId(db, result.repository.id, 2)).map(({ id }) => id))
+      .toEqual([9007199254740994n, 9007199254740993n]);
   });
 
   it("commits contribution signals on insert and refresh, preserving them across unsuccessful probes", async () => {

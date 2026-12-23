@@ -27,12 +27,14 @@ import {
   repositoryGroupListSchema,
   repositoryGroupTreeSchema,
   repositoryListInputSchema,
+  repositoryReleaseSchema,
   repositorySummarySchema,
   semanticSearchRequestSchema,
   semanticSearchResponseSchema,
   saveExternalResourceResultSchema,
   startHealthAnalysisResultSchema,
   updateRepoNoteResultSchema,
+  updateRepoPriorityResultSchema,
   moveGroupResultSchema,
   type AnalysisStatus,
   type AggregateGroupView,
@@ -58,12 +60,14 @@ import {
   type RepositoryGroup,
   type RepositoryGroupTree,
   type RepositoryListInput,
+  type RepositoryRelease,
   type RepositorySummary,
   type SemanticSearchRequest,
   type SemanticSearchResponse,
   type StartHealthAnalysisResult,
   type SaveExternalResourceResult,
   type UpdateRepoNoteResult,
+  type UpdateRepoPriorityResult,
   externalResourceContentStatusOutputSchema,
   externalResourceContentOutputSchema,
   type ExternalResourceContentStatusOutput,
@@ -73,6 +77,8 @@ import {
 } from "./contracts";
 import {
   enableExternalResourceContentInputSchema,
+  getRepositoryReleasesInputSchema,
+  updateRepoPriorityInputSchema,
   saveExternalResourceInputSchema,
   updateExternalResourceInputSchema,
   type SaveExternalResourceInput,
@@ -94,6 +100,8 @@ export interface DevScopeClient {
   health(): Promise<HealthResult>;
   listRepositories(input?: RepositoryListInput): Promise<RepositorySummary[]>;
   getRepository(repoId: number): Promise<RepositoryDetail>;
+  getRepositoryReleases(repoId: number, limit?: number): Promise<RepositoryRelease[]>;
+  updateRepoPriority(repoId: number, priority: number): Promise<UpdateRepoPriorityResult>;
   getRepositoryDeleteImpact(repoId: number): Promise<RepositoryDeleteImpact>;
   archiveRepository(repoId: number): Promise<RepositoryLifecycleResult>;
   unarchiveRepository(repoId: number): Promise<RepositoryLifecycleResult>;
@@ -162,6 +170,16 @@ export function createDevScopeClient(options: DevScopeClientOptions): DevScopeCl
     },
     getRepository: (repoId) =>
       parseResult(client.query("getRepository", { id: repoId }), repositoryDetailSchema),
+    getRepositoryReleases: async (repoId, limit) =>
+      parseResult(
+        client.query("getReleases", getRepositoryReleasesInputSchema.parse({ repoId, limit })),
+        repositoryReleaseSchema.array(),
+      ),
+    updateRepoPriority: async (repoId, priority) =>
+      parseResult(
+        client.mutation("updateRepoPriority", updateRepoPriorityInputSchema.parse({ repoId, priority })),
+        updateRepoPriorityResultSchema,
+      ),
     getRepositoryDeleteImpact: (repoId) =>
       parseResult(client.query("getRepositoryDeleteImpact", { repoId }), repositoryDeleteImpactSchema),
     archiveRepository: (repoId) =>

@@ -13,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { z } from "zod";
 import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 // ============================================================================
 // Mock AI 服务
@@ -196,7 +197,7 @@ describe("appRouter", () => {
   describe("getReleases", () => {
     it("将数据库 bigint Release ID 作为无损十进制字符串返回", async () => {
       mockGetReleasesByRepoId.mockResolvedValueOnce([{
-        id: 2147483648n,
+        id: 9007199254740993n,
         repoId: 1,
         tagName: "v1.0.0",
         name: "v1.0.0",
@@ -215,7 +216,35 @@ describe("appRouter", () => {
 
       const result = await createCaller().getReleases({ repoId: 1, limit: 5 });
 
-      expect(result[0].id).toBe("2147483648");
+      expect(result[0].id).toBe("9007199254740993");
+    });
+
+    it("拒绝读取未关注仓库的 Release", async () => {
+      await expect(createCaller(createCurrentUserDb(7, false)).getReleases({ repoId: 1 }))
+        .rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(mockGetReleasesByRepoId).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("updateRepoPriority", () => {
+    it("只对当前用户未归档的关注行更新优先级", async () => {
+      const returning = vi.fn().mockResolvedValueOnce([{ repoId: 2 }]).mockResolvedValueOnce([]);
+      const where = vi.fn((_condition: SQL) => ({ returning }));
+      const set = vi.fn(() => ({ where }));
+      const update = vi.fn(() => ({ set }));
+      const caller = createCaller({ ...createCurrentUserDb(7), update });
+
+      await expect(caller.updateRepoPriority({ repoId: 2, priority: 100 }))
+        .resolves.toEqual({ success: true, repoId: 2, priority: 100 });
+      expect(update).toHaveBeenCalledWith(userWatchedRepositories);
+      expect(set).toHaveBeenCalledWith({ priority: 100, updatedAt: expect.any(Date) });
+      expect(new PgDialect().sqlToQuery(where.mock.calls[0][0])).toMatchObject({
+        sql: expect.stringMatching(/"user_id" = \$1.*"repo_id" = \$2.*"is_archived" = \$3/),
+        params: [7, 2, false],
+      });
+      await expect(caller.updateRepoPriority({ repoId: 3, priority: 5 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(caller.updateRepoPriority({ repoId: 2, priority: 101 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(update).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -1077,6 +1106,7 @@ describe("AppRouter 类型", () => {
 describe("正向条件（Phase B 收敛站点）", () => {
   function createCaptureDb(opts: { watched?: unknown[]; repoRows?: unknown[] } = {}) {
     const capturedWhere: unknown[][] = [];
+    const capturedOrderBy: SQL[][] = [];
     const watchedRows = opts.watched ?? [{ repoId: 1, notes: null, starredAt: null }];
     const repoRows = opts.repoRows ?? [];
     const builderFor = (table: unknown) => {
@@ -1087,7 +1117,10 @@ describe("正向条件（Phase B 收敛站点）", () => {
           return b;
         }),
         innerJoin: vi.fn(() => b),
-        orderBy: vi.fn(() => b),
+        orderBy: vi.fn((...args: SQL[]) => {
+          capturedOrderBy.push(args);
+          return b;
+        }),
         offset: vi.fn(() => Promise.resolve(
           table === users ? [{ id: 7 }] : table === userWatchedRepositories ? watchedRows : repoRows,
         )),
@@ -1110,6 +1143,7 @@ describe("正向条件（Phase B 收敛站点）", () => {
         return outer;
       }),
       _capturedWhere: capturedWhere,
+      _capturedOrderBy: capturedOrderBy,
     };
     return db as any;
   }
@@ -1134,10 +1168,14 @@ describe("正向条件（Phase B 收敛站点）", () => {
       contributionSignalsFetchedAt: new Date(signals.contributionSignalsFetchedAt),
       createdAt: new Date("2026-01-01T00:00:00.000Z"),
     };
-    const listDb = createCaptureDb({ repoRows: [row, { id: 2, latestMergedPrAt: null, contributionSignalsFetchedAt: null }] });
+    const listDb = createCaptureDb({ repoRows: [
+      { ...row, priority: 42 }, { id: 2, priority: null, latestMergedPrAt: null, contributionSignalsFetchedAt: null },
+    ] });
     const listCaller = createCaller(listDb);
     for (const response of [await listCaller.getRepositories(), await listCaller.groupsQuery.getUngroupedRepos()]) {
-      expect(response).toMatchObject([signals, { latestMergedPrAt: null, contributionSignalsFetchedAt: null }]);
+      expect(response).toMatchObject([
+        { ...signals, priority: 42 }, { latestMergedPrAt: null, contributionSignalsFetchedAt: null, priority: 0 },
+      ]);
     }
     expect(listDb.select.mock.calls.filter(([columns]: [object?]) => columns && "openIssues" in columns))
       .toEqual(Array.from({ length: 2 }, () => [expect.objectContaining(
@@ -1151,13 +1189,13 @@ describe("正向条件（Phase B 收敛站点）", () => {
     detailDb.select.mockImplementation(() => ({
       from: vi.fn((table: unknown) => {
         if (table === repositories) {
-          return { innerJoin: () => ({ where: () => ({ limit: async () => [{ repository: row, note: null }] }) }) };
+          return { innerJoin: () => ({ where: () => ({ limit: async () => [{ repository: row, note: null, priority: 42 }] }) }) };
         }
         if (table === repoChunks) return { where: () => ({ groupBy: async () => [] }) };
         return originalSelect().from(table);
       }),
     }));
-    await expect(createCaller(detailDb).getRepository({ id: 1 })).resolves.toMatchObject(signals);
+    await expect(createCaller(detailDb).getRepository({ id: 1 })).resolves.toMatchObject({ ...signals, priority: 42 });
   });
 
   const dialect = new PgDialect();
@@ -1171,6 +1209,29 @@ describe("正向条件（Phase B 收敛站点）", () => {
     const db = createCaptureDb();
     await createCaller(db).getRepositories();
     expect(whereSqlIncludesPositiveCondition(db)).toBe(true);
+  });
+
+  it("getRepositories binds escaped keyword and policy path patterns as literal text", async () => {
+    const db = createCaptureDb();
+    await createCaller(db).getRepositories({
+      search: "50%_\\Signal", hasAiPolicyFile: "AI_POLICY.md", maxOpenPrs: 0, minExternalPrRatio: 0,
+    });
+    const query = dialect.sqlToQuery(db._capturedWhere.flat().at(-1));
+    expect(query.sql).toContain("jsonb_array_elements_text");
+    expect(query.sql).toContain('"open_pr_count" is not null');
+    expect(query.params).toEqual([
+      false, "%50\\%\\_\\\\Signal%", "%50\\%\\_\\\\Signal%", "%50\\%\\_\\\\Signal%",
+      0, 0, "AI_POLICY.md", "%/AI\\_POLICY.md", "\\",
+    ]);
+  });
+
+  it.each(["asc", "desc"] as const)("getRepositories builds case-insensitive name ordering (%s)", async (sortOrder) => {
+    const db = createCaptureDb();
+    await expect(createCaller(db).getRepositories({ sortBy: "name", sortOrder })).resolves.toEqual([]);
+    expect(db._capturedOrderBy.at(-1).map((expression: SQL) => dialect.sqlToQuery(expression).sql)).toEqual([
+      `LOWER("repositories"."full_name") ${sortOrder} NULLS LAST`,
+      '"repositories"."id" desc',
+    ]);
   });
 
   it("requireWatchedRepositoryByFullName：reference fullName 即使带伪 watch 也被正向条件排除", async () => {

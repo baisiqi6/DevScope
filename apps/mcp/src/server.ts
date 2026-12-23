@@ -5,8 +5,12 @@ import { z } from "zod";
 import {
   externalResourceMetadataSchema,
   externalResourceUrlSchema,
+  getRepositoryReleasesInputSchema,
+  repositoryListInputSchema,
+  repositoryListSortBySchema,
   saveExternalResourceInputSchema,
   updateExternalResourceInputSchema,
+  updateRepoPriorityInputSchema,
 } from "@devscope/shared";
 
 declare const __DEVSCOPE_AGENT_VERSION__: string;
@@ -63,14 +67,25 @@ export function createDevScopeMcpServer(client: DevScopeClient): McpServer {
     "devscope_list_repositories",
     {
       title: "列出已采集仓库",
-      description: "按 stars 降序列出 DevScope 中已经采集的仓库。",
-      inputSchema: z.object({
-        limit: z.number().int().min(1).max(100).default(50),
-        offset: z.number().int().min(0).default(0),
+      description: "列出当前用户的已采集仓库。groupId 默认包含子分组，includeSubgroups=false 仅查直接成员。",
+      inputSchema: repositoryListInputSchema.extend({
+        search: repositoryListInputSchema.shape.search.describe("匹配仓库全名、描述或当前用户备注，忽略大小写"),
+        language: repositoryListInputSchema.shape.language.describe("主要语言，忽略大小写"),
+        groupId: repositoryListInputSchema.shape.groupId.describe("当前用户的仓库分组 ID"),
+        includeSubgroups: repositoryListInputSchema.shape.includeSubgroups.describe("默认为 true，包含所有后代分组"),
+        licenseStatus: repositoryListInputSchema.shape.licenseStatus.describe("许可证语义分类"),
+        minPriority: repositoryListInputSchema.shape.minPriority.describe("最低优先级，范围 0–100"),
+        maxOpenPrs: repositoryListInputSchema.shape.maxOpenPrs.describe("最多开放 PR 数，只匹配已采集该指标的仓库"),
+        minExternalPrRatio: repositoryListInputSchema.shape.minExternalPrRatio.describe("最低外部合并 PR 占比，范围 0–1"),
+        hasAiPolicyFile: repositoryListInputSchema.shape.hasAiPolicyFile.describe("AI 规则文件名或路径，忽略大小写"),
+        sortBy: repositoryListInputSchema.shape.sortBy.describe(
+          `排序字段（${repositoryListSortBySchema.options.join("、")}），默认为 stars。name 按仓库全名排序，忽略大小写。`,
+        ),
+        sortOrder: repositoryListInputSchema.shape.sortOrder.describe("排序方向，默认为 desc，空值总是排在最后"),
       }),
       annotations: readOnlyAnnotations,
     },
-    ({ limit, offset }) => runTool(() => client.listRepositories({ limit, offset })),
+    (input) => runTool(() => client.listRepositories(input)),
   );
 
   server.registerTool(
@@ -84,6 +99,28 @@ export function createDevScopeMcpServer(client: DevScopeClient): McpServer {
       annotations: readOnlyAnnotations,
     },
     ({ repoId }) => runTool(() => client.getRepository(repoId)),
+  );
+
+  server.registerTool(
+    "devscope_update_repo_priority",
+    {
+      title: "更新仓库优先级",
+      description: "设置当前用户关注仓库的优先级，范围为 0–100。PAT 需要 write scope。",
+      inputSchema: updateRepoPriorityInputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ repoId, priority }) => runTool(() => client.updateRepoPriority(repoId, priority)),
+  );
+
+  server.registerTool(
+    "devscope_get_repository_releases",
+    {
+      title: "读取仓库 Releases",
+      description: "读取已采集的 Release，按发布时间倒序，缺失时使用创建时间。Release id 为正十进制字符串。",
+      inputSchema: getRepositoryReleasesInputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ repoId, limit }) => runTool(() => client.getRepositoryReleases(repoId, limit)),
   );
 
   server.registerTool(

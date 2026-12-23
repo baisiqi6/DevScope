@@ -13,6 +13,9 @@ import {
   repositoryGroupSchema,
   repositoryGroupTreeSchema,
   repositoryLicenseStatusSchema,
+  repositoryListInputSchema,
+  repositoryReleaseSchema,
+  updateRepoPriorityResultSchema,
   semanticSearchRequestSchema,
   semanticSearchResponseSchema,
 } from "@devscope/shared";
@@ -35,6 +38,7 @@ export type HealthResult = z.infer<typeof healthResultSchema>;
 
 export const repositorySummarySchema = z.object({
   ...repositoryContributionSignalsFields,
+  priority: z.number().int().min(0).max(100).optional(),
   id: z.number(),
   fullName: z.string(),
   name: z.string(),
@@ -74,12 +78,10 @@ export const repositoryLifecycleResultSchema = z.object({
 });
 export type RepositoryLifecycleResult = z.infer<typeof repositoryLifecycleResultSchema>;
 
-export const repositoryListInputSchema = z.object({
-  limit: z.number().int().min(1).max(100).default(50),
-  offset: z.number().int().min(0).default(0),
-});
-
+export { repositoryListInputSchema, repositoryReleaseSchema, updateRepoPriorityResultSchema };
 export type RepositoryListInput = z.input<typeof repositoryListInputSchema>;
+export type RepositoryRelease = z.infer<typeof repositoryReleaseSchema>;
+export type UpdateRepoPriorityResult = z.infer<typeof updateRepoPriorityResultSchema>;
 
 export const collectRepositoryInputSchema = z.object({
   repo: z.string().trim().min(1),

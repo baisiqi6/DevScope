@@ -52,6 +52,7 @@ function normalizeRepository(repo: {
   url: string;
   stars?: number | null;
   forks?: number | null;
+  priority?: number | null;
   openIssues?: number | null;
   openIssueCount?: Repository['openIssueCount'];
   openPrCount?: Repository['openPrCount'];
@@ -76,6 +77,7 @@ function normalizeRepository(repo: {
     url: repo.url,
     stars: repo.stars ?? 0,
     forks: repo.forks ?? 0,
+    priority: repo.priority ?? 0,
     openIssues: repo.openIssues ?? 0,
     openIssueCount: repo.openIssueCount ?? null,
     openPrCount: repo.openPrCount ?? null,

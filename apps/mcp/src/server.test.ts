@@ -10,6 +10,8 @@ function createStubClient(): DevScopeClient {
     health: vi.fn().mockResolvedValue({ status: "ok", timestamp: "2026-07-16T00:00:00.000Z" }),
     listRepositories: vi.fn().mockResolvedValue([]),
     getRepository: vi.fn(),
+    getRepositoryReleases: vi.fn().mockResolvedValue([]),
+    updateRepoPriority: vi.fn(),
     getRepositoryDeleteImpact: vi.fn(),
     archiveRepository: vi.fn().mockResolvedValue({ success: true, repoId: 1, isArchived: true, repositoryDeleted: false }),
     unarchiveRepository: vi.fn().mockResolvedValue({ success: true, repoId: 1, isArchived: false, repositoryDeleted: false }),
@@ -74,7 +76,7 @@ afterEach(async () => {
 });
 
 describe("DevScope MCP Server", () => {
-  it("注册全部三十五个工具", async () => {
+  it("注册全部 41 个工具", async () => {
     const client = await createConnectedPair(createStubClient());
     const result = await client.listTools();
 
@@ -82,6 +84,8 @@ describe("DevScope MCP Server", () => {
       "devscope_health",
       "devscope_list_repositories",
       "devscope_get_repository",
+      "devscope_update_repo_priority",
+      "devscope_get_repository_releases",
       "devscope_get_repository_delete_impact",
       "devscope_archive_repository",
       "devscope_unarchive_repository",
@@ -119,6 +123,45 @@ describe("DevScope MCP Server", () => {
       "devscope_get_analysis_status",
       "devscope_get_health_report",
     ]);
+    expect(result.tools.find(({ name }) => name === "devscope_update_repo_priority")?.annotations).toEqual({
+      readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+    });
+    expect(result.tools.find(({ name }) => name === "devscope_get_repository_releases")?.annotations)
+      .toMatchObject({ readOnlyHint: true });
+    expect(result.tools.find(({ name }) => name === "devscope_list_repositories")?.inputSchema.properties)
+      .toMatchObject({
+        includeSubgroups: { default: true }, sortBy: { default: "stars" }, sortOrder: { default: "desc" },
+        minExternalPrRatio: { minimum: 0, maximum: 1 },
+      });
+  });
+
+  it("validates and dispatches repository filters, release queries, and priority updates", async () => {
+    const devScopeClient = createStubClient();
+    vi.mocked(devScopeClient.updateRepoPriority).mockResolvedValue({ success: true, repoId: 7, priority: 9 });
+    const client = await createConnectedPair(devScopeClient);
+    const filters = {
+      groupId: 2, includeSubgroups: false, search: "name", language: "Rust", licenseStatus: "unknown",
+      minPriority: 0, maxOpenPrs: 0, minExternalPrRatio: 0.5, hasAiPolicyFile: "AGENTS.md",
+      sortBy: "latestMergedPrAt", sortOrder: "asc",
+    };
+    const list = await client.callTool({ name: "devscope_list_repositories", arguments: filters }, CallToolResultSchema);
+    expect(list.isError).not.toBe(true);
+    expect(devScopeClient.listRepositories).toHaveBeenCalledWith({ ...filters, limit: 50, offset: 0 });
+    const release = await client.callTool({
+      name: "devscope_get_repository_releases", arguments: { repoId: 7 },
+    }, CallToolResultSchema);
+    expect(release.isError).not.toBe(true);
+    expect(devScopeClient.getRepositoryReleases).toHaveBeenCalledWith(7, 10);
+    const update = await client.callTool({
+      name: "devscope_update_repo_priority", arguments: { repoId: 7, priority: 9 },
+    }, CallToolResultSchema);
+    expect(update.isError).not.toBe(true);
+    expect(devScopeClient.updateRepoPriority).toHaveBeenCalledWith(7, 9);
+    const invalid = await client.callTool({
+      name: "devscope_update_repo_priority", arguments: { repoId: 7, priority: 9.5 },
+    }, CallToolResultSchema);
+    expect(invalid.isError).toBe(true);
+    expect(devScopeClient.updateRepoPriority).toHaveBeenCalledOnce();
   });
 
   it("通过 MCP 调用统一 Client", async () => {

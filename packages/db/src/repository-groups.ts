@@ -50,6 +50,7 @@ export interface RepositoryGroupRepositorySummary {
   url: string;
   stars: number | null;
   forks: number | null;
+  priority: number;
   openIssues: number | null;
   openIssueCount: (typeof repositories.$inferSelect)["openIssueCount"];
   openPrCount: (typeof repositories.$inferSelect)["openPrCount"];
@@ -114,6 +115,15 @@ async function listDescendants(
     ORDER BY depth, "groupOrderIndex", id
   `);
   return result.rows as unknown as DescendantRow[];
+}
+
+export async function listDescendantGroupIds(
+  executor: Pick<Db, "execute">,
+  userId: number,
+  groupId: number,
+): Promise<number[] | null> {
+  const descendants = await listDescendants(executor, userId, groupId);
+  return descendants.length ? descendants.map(({ id }) => id) : null;
 }
 
 export async function listRepositoryGroupTree(
@@ -253,6 +263,7 @@ export async function getAggregateRepositoryGroupView(
             url: repositories.url,
             stars: repositories.stars,
             forks: repositories.forks,
+            priority: sql<number>`COALESCE(${userWatchedRepositories.priority}, 0)`,
             openIssues: repositories.openIssues,
             openIssueCount: repositories.openIssueCount,
             openPrCount: repositories.openPrCount,

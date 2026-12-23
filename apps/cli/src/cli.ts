@@ -3,7 +3,7 @@ import {
   type DevScopeClient,
   type EmbeddingStatus,
 } from '@devscope/client';
-import { externalResourceTypeSchema, groupColorEnum } from '@devscope/shared';
+import { externalResourceTypeSchema, groupColorEnum, repositoryListInputSchema, repositoryListSortBySchema } from '@devscope/shared';
 
 declare const __DEVSCOPE_AGENT_VERSION__: string;
 
@@ -15,7 +15,14 @@ const HELP_TEXT = `DevScope CLI
 用法:
   devscope health
   devscope repo list [--limit <1-100>] [--offset <n>]
+                     [--search <text>] [--language <lang>] [--group-id <group-id> [--direct-only]]
+                     [--license-status <standard_open_source|source_available|no_license|unknown>]
+                     [--min-priority <0-100>] [--max-open-prs <n>] [--min-external-pr-ratio <0-1>]
+                     [--has-ai-policy-file <name-or-path>] [--sort-order <asc|desc>]
+                     [--sort-by <${repositoryListSortBySchema.options.join('|')}>]
   devscope repo get <repo-id>
+  devscope repo priority <repo-id> <0-100>
+  devscope repo releases <repo-id> [--limit <1-50>]
   devscope repo delete-impact <repo-id>
   devscope repo archive <repo-id>       # 归档；恢复使用 unarchive
   devscope repo unarchive <repo-id>     # 通过 repo-id 恢复归档仓库
@@ -531,12 +538,62 @@ async function runRepoCommand(
   const [command, ...rest] = args;
 
   if (command === 'list') {
-    const parsed = parseOptions(rest, new Set(['--limit', '--offset']), new Set());
+    const parsed = parseOptions(rest, new Set([
+      '--limit', '--offset', '--search', '--language', '--group-id', '--license-status',
+      '--min-priority', '--max-open-prs', '--min-external-pr-ratio', '--has-ai-policy-file',
+      '--sort-by', '--sort-order',
+    ]), new Set(['--direct-only']));
     expectPositionals(parsed.positionals, 0, 'devscope repo list [--limit <1-100>] [--offset <n>]');
-    return client.listRepositories({
-      limit: parseInteger(parsed.values.get('--limit'), '--limit', 50, 1, 100),
-      offset: parseInteger(parsed.values.get('--offset'), '--offset', 0),
+    const { values, flags } = parsed;
+    const optionalInteger = (flag: string, minimum = 0, maximum?: number) =>
+      values.has(flag) ? parseInteger(values.get(flag), flag, undefined, minimum, maximum) : undefined;
+    const groupId = optionalInteger('--group-id', 1);
+    const directOnly = flags.has('--direct-only');
+    if (directOnly && groupId === undefined) {
+      throw new CliUsageError('--direct-only 需要同时指定 --group-id');
+    }
+    const ratio = values.get('--min-external-pr-ratio');
+    if (ratio !== undefined && !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(ratio)) {
+      throw new CliUsageError('--min-external-pr-ratio 必须在 0 到 1 之间');
+    }
+    const result = repositoryListInputSchema.safeParse({
+      limit: optionalInteger('--limit', 1, 100),
+      offset: optionalInteger('--offset'),
+      search: values.get('--search'),
+      language: values.get('--language'),
+      groupId,
+      includeSubgroups: !directOnly,
+      licenseStatus: values.get('--license-status'),
+      minPriority: optionalInteger('--min-priority', 0, 100),
+      maxOpenPrs: optionalInteger('--max-open-prs'),
+      minExternalPrRatio: ratio === undefined ? undefined : Number(ratio),
+      hasAiPolicyFile: values.get('--has-ai-policy-file'),
+      sortBy: values.get('--sort-by'),
+      sortOrder: values.get('--sort-order'),
     });
+    if (!result.success) {
+      const { path, message } = result.error.issues[0];
+      throw new CliUsageError(path.join('.') + ' ' + message);
+    }
+    return client.listRepositories(result.data);
+  }
+
+  if (command === 'priority') {
+    const parsed = parseOptions(rest, new Set(), new Set());
+    expectPositionals(parsed.positionals, 2, 'devscope repo priority <repo-id> <0-100>');
+    return client.updateRepoPriority(
+      parseInteger(parsed.positionals[0], 'repo-id', undefined, 1),
+      parseInteger(parsed.positionals[1], 'priority', undefined, 0, 100),
+    );
+  }
+
+  if (command === 'releases') {
+    const parsed = parseOptions(rest, new Set(['--limit']), new Set());
+    expectPositionals(parsed.positionals, 1, 'devscope repo releases <repo-id> [--limit <1-50>]');
+    return client.getRepositoryReleases(
+      parseInteger(parsed.positionals[0], 'repo-id', undefined, 1),
+      parseInteger(parsed.values.get('--limit'), '--limit', 10, 1, 50),
+    );
   }
 
   if (command === 'get') {
@@ -620,7 +677,7 @@ async function runRepoCommand(
     return client.updateRepoNote(repoId, parsed.positionals[1]);
   }
 
-  throw new CliUsageError('用法: devscope repo <list|get|delete-impact|archive|unarchive|delete|collect|embedding-status|note> ...');
+  throw new CliUsageError('用法: devscope repo <list|get|priority|releases|delete-impact|archive|unarchive|delete|collect|embedding-status|note> ...');
 }
 
 async function dispatch(

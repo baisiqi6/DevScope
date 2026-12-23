@@ -185,9 +185,12 @@ describe("invite beta route registry", () => {
   it("classifies every registered procedure and rejects every disabled route before DB access", async () => {
     // The runtime procedure registry is flat, while tRPC types it as a nested record.
     const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: string } }>;
-    expect(Object.keys(procedures)).toHaveLength(75);
+    expect(Object.keys(procedures)).toHaveLength(76);
     expect(Object.keys(inviteBetaRouteRegistry).sort()).toEqual(Object.keys(procedures).sort());
-    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(74);
+    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(75);
+    expect(inviteBetaRouteRegistry.updateRepoPriority).toEqual({
+      status: "admitted", kind: "mutation", auth: "authenticated",
+    });
 
     expect(Object.entries(inviteBetaRouteRegistry).filter(([, entry]) => entry.status === "disabled").map(([path]) => path)).toEqual(["greet"]);
 
@@ -242,6 +245,42 @@ describe("invite beta route registry", () => {
         expect((await app.inject({ url: url + "?input=" + forged, headers: { cookie } })).statusCode).toBe(403);
         expect(orderBy).not.toHaveBeenCalled();
       }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("requires the configured Origin and a valid session CSRF token to write repository priority", async () => {
+    const csrf = "synthetic-csrf-token";
+    const user = { id: 42, role: "member", name: "Synthetic" };
+    const session = { id: 12, csrfTokenHash: hashSecretToken(csrf, options.sessionPepper) };
+    const select = () => ({
+      from: () => ({ innerJoin: () => ({ where: async () => [{ user, session }] }) }),
+    });
+    const writePriority = vi.fn(async () => [{ repoId: 7 }]);
+    const update = (table: unknown) => ({
+      set: () => table === userWatchedRepositories
+        ? { where: () => ({ returning: writePriority }) }
+        : { from: () => ({ where: () => ({ returning: async () => [{ user, session }] }) }) },
+    });
+    const app = buildApiApp({ ...options, db: { select, update } as unknown as Db });
+    const cookie = "devscope_session=" + "a".repeat(43);
+    try {
+      const request = {
+        method: "POST", url: "/trpc/updateRepoPriority", payload: { repoId: 7, priority: 9 },
+      } as const;
+      for (const headers of [
+        { cookie, "x-csrf-token": csrf },
+        { cookie, origin },
+        { cookie, origin, "x-csrf-token": "invalid" },
+      ]) {
+        expect((await app.inject({ ...request, headers })).statusCode).toBe(403);
+      }
+      expect(writePriority).not.toHaveBeenCalled();
+      const response = await app.inject({ ...request, headers: { cookie, origin, "x-csrf-token": csrf } });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toEqual({ result: { data: { success: true, repoId: 7, priority: 9 } } });
+      expect(writePriority).toHaveBeenCalledOnce();
     } finally {
       await app.close();
     }

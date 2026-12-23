@@ -15,6 +15,8 @@ function createStubClient(): DevScopeClient {
     health: vi.fn().mockResolvedValue({ status: "ok", timestamp: "2026-07-16T00:00:00.000Z" }),
     listRepositories: vi.fn().mockResolvedValue([]),
     getRepository: vi.fn(),
+    getRepositoryReleases: vi.fn().mockResolvedValue([]),
+    updateRepoPriority: vi.fn().mockResolvedValue({ success: true, repoId: 7, priority: 100 }),
     getRepositoryDeleteImpact: vi.fn(),
     archiveRepository: vi.fn().mockResolvedValue({ success: true, repoId: 1, isArchived: true, repositoryDeleted: false }),
     unarchiveRepository: vi.fn().mockResolvedValue({ success: true, repoId: 1, isArchived: false, repositoryDeleted: false }),
@@ -108,7 +110,59 @@ describe("DevScope CLI", () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(client.listRepositories).toHaveBeenCalledWith({ limit: 10, offset: 20 });
+    expect(client.listRepositories).toHaveBeenCalledWith(expect.objectContaining({
+      limit: 10, offset: 20, includeSubgroups: true, sortBy: "stars", sortOrder: "desc",
+    }));
+  });
+
+  it.each(["asc", "desc"])("forwards repository name sorting (%s)", async (sortOrder) => {
+    const client = createStubClient();
+    expect(await runCli(["repo", "list", "--sort-by", "name", "--sort-order", sortOrder], {
+      createClient: () => client, stdout: captureOutput().output, stderr: captureOutput().output,
+    })).toBe(0);
+    expect(client.listRepositories).toHaveBeenCalledWith(expect.objectContaining({ sortBy: "name", sortOrder }));
+  });
+
+  it("forwards repository filters, priority changes and releases through the CLI", async () => {
+    const client = createStubClient();
+    const stdout = captureOutput();
+    const deps = { createClient: () => client, stdout: stdout.output, stderr: captureOutput().output };
+    expect(await runCli([
+      "repo", "list", "--group-id", "5", "--direct-only", "--search", " repo ", "--language", "Rust",
+      "--license-status", "standard_open_source", "--min-priority", "0", "--max-open-prs", "0",
+      "--min-external-pr-ratio", ".25", "--has-ai-policy-file", "AGENTS.md",
+      "--sort-by", "openPrCount", "--sort-order", "asc",
+    ], deps)).toBe(0);
+    expect(client.listRepositories).toHaveBeenCalledWith({
+      limit: 50, offset: 0, groupId: 5, includeSubgroups: false, search: "repo", language: "Rust",
+      licenseStatus: "standard_open_source", minPriority: 0, maxOpenPrs: 0, minExternalPrRatio: 0.25,
+      hasAiPolicyFile: "AGENTS.md", sortBy: "openPrCount", sortOrder: "asc",
+    });
+
+    expect(await runCli(["repo", "priority", "7", "100"], deps)).toBe(0);
+    expect(client.updateRepoPriority).toHaveBeenCalledWith(7, 100);
+    expect(await runCli(["repo", "releases", "7", "--limit", "50"], deps)).toBe(0);
+    expect(await runCli(["repo", "releases", "7"], deps)).toBe(0);
+    expect(client.getRepositoryReleases).toHaveBeenNthCalledWith(1, 7, 50);
+    expect(client.getRepositoryReleases).toHaveBeenNthCalledWith(2, 7, 10);
+  });
+
+  it.each([
+    ["list", "--direct-only"],
+    ["list", "--min-external-pr-ratio", "1.25"],
+    ["list", "--min-external-pr-ratio", "0x1"],
+    ["list", "--sort-by", "unknown"],
+    ["list", "--license-status", "MIT"],
+    ["priority", "7", "101"],
+    ["releases", "7", "--limit", "51"],
+  ])("rejects invalid repo command arguments (%j)", async (...args) => {
+    const client = createStubClient();
+    expect(await runCli(["repo", ...args], {
+      createClient: () => client, stdout: captureOutput().output, stderr: captureOutput().output,
+    })).toBe(2);
+    expect(client.listRepositories).not.toHaveBeenCalled();
+    expect(client.updateRepoPriority).not.toHaveBeenCalled();
+    expect(client.getRepositoryReleases).not.toHaveBeenCalled();
   });
 
   it("repo list and repo get print deterministic contribution signals as JSON", async () => {
@@ -117,6 +171,7 @@ describe("DevScope CLI", () => {
       id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
       url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
       licenseStatus: "unknown" as const,
+      priority: 42,
       openIssueCount: 0,
       openPrCount: 2,
       recentMergedPrCount: 5,

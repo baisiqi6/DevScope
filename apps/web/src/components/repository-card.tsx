@@ -23,6 +23,102 @@ interface RepositoryCardProps {
   groups?: RepositoryGroup[];
 }
 
+export function RepositoryPriorityControl({ repoId, priority = 0 }: { repoId: number; priority?: number }) {
+  const [customPriority, setCustomPriority] = useState<string | null>(null);
+  const utils = trpc.useUtils();
+  const mutation = trpc.updateRepoPriority.useMutation({
+    onSuccess: async () => {
+      setCustomPriority(null);
+      await Promise.all([
+        utils.getRepositories.invalidate(),
+        utils.getRepository.invalidate({ id: repoId }),
+        utils.groupsQuery.getUngroupedRepos.invalidate(),
+        utils.groups.getAggregateWithMembers.invalidate(),
+        utils.groups.getWithMembers.invalidate(),
+      ]);
+    },
+  });
+  const value = mutation.isPending ? mutation.variables.priority : priority;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      {value > 0 && (
+        <span className="rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary">
+          P{value}
+        </span>
+      )}
+      <label className="flex items-center gap-1.5 text-muted-foreground">
+        优先级
+        <select
+          className="h-7 rounded-md border border-input bg-background px-1.5 text-foreground focus-visible:outline-ring disabled:opacity-60"
+          value={customPriority === null ? value : 'custom'}
+          disabled={mutation.isPending}
+          onChange={(event) => {
+            const selected = event.target.value;
+            if (selected === 'custom') {
+              setCustomPriority(String(value));
+              return;
+            }
+            setCustomPriority(null);
+            mutation.mutate({ repoId, priority: Number(selected) });
+          }}
+        >
+          <option value={0}>0 默认</option>
+          <option value={1}>1 低</option>
+          <option value={2}>2 中</option>
+          <option value={3}>3 高</option>
+          {value > 3 && <option value={value}>{value} 自定义</option>}
+          <option value="custom">自定义 (0–100)…</option>
+        </select>
+      </label>
+      {customPriority !== null && (
+        <form
+          className="flex items-center gap-1"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const nextPriority = Number(customPriority || NaN);
+            if (!mutation.isPending && Number.isInteger(nextPriority) && nextPriority >= 0 && nextPriority <= 100) {
+              mutation.mutate({ repoId, priority: nextPriority });
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !mutation.isPending) {
+              event.preventDefault();
+              setCustomPriority(null);
+            }
+          }}
+        >
+          <Input
+            aria-label="自定义优先级"
+            type="number"
+            min={0}
+            max={100}
+            step={1}
+            required
+            autoFocus
+            className="h-7 w-16 px-1.5 text-xs"
+            value={customPriority}
+            onChange={(event) => setCustomPriority(event.target.value)}
+            disabled={mutation.isPending}
+          />
+          <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={mutation.isPending}>保存</Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            disabled={mutation.isPending}
+            onClick={() => setCustomPriority(null)}
+          >
+            取消
+          </Button>
+        </form>
+      )}
+      {mutation.error && <span role="alert" className="text-destructive">优先级更新失败</span>}
+    </div>
+  );
+}
+
 export function RepositoryCard({
   repository,
   onViewDetails,
@@ -34,9 +130,10 @@ export function RepositoryCard({
   const [savedNote, setSavedNote] = useState(repository.note ?? '');
   const utils = trpc.useUtils();
   const updateNoteMutation = trpc.updateRepoNote.useMutation({
-    onSuccess: (_, variables) => {
+    onSuccess: async (_, variables) => {
       setSavedNote(variables.note);
       setIsEditing(false);
+      await utils.getRepositories.invalidate();
     },
   });
   const archiveMutation = trpc.archiveRepository.useMutation({
@@ -126,6 +223,7 @@ export function RepositoryCard({
                   {repository.language}
                 </span>
               )}
+              <RepositoryPriorityControl repoId={repository.id} priority={repository.priority} />
               {groups.map((group) => {
                 const color = getGroupColor(group.color);
                 return (

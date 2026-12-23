@@ -139,6 +139,14 @@ CHECK 约束要求计数非负，且外部合入数在合入总数已知时不�
 成员列表使用同一可见性口径。聚合成员必须同时返回每个仓库的真实直接 membership 来源，任何
 移除操作都作用于该来源，而不是父级查询视图。
 
+`getRepositories` 只查询当前用户关注且未归档的真实 GitHub 仓库。指定 `groupId` 时，默认查询
+当前分组及所有后代，`includeSubgroups=false` 时仅查询直接成员。分组必须属于当前用户。仓库即使
+出现在多个匹配分组也只返回一次，再应用排序与分页。
+
+`user_watched_repositories.priority` 是每个用户独立的关注偏好。仓库列表、详情及直接、聚合和未分组
+摘要返回此字段，旧记录的 `NULL` 按 0 读取和排序。`updateRepoPriority` 接受 0–100 的整数，
+只更新当前用户未归档的关注记录。邀请制内测中，PAT 需 `write` scope，Session 需通过 Origin 与 CSRF 校验。
+
 迁移 `0011_violet_hammerhead.sql` 只为既有行增加可空父级和约束，因此旧分组自然保持根级，
 `group_members` 不变。受保护回滚只允许在所有 `parent_id` 均为空时执行，禁止静默丢失层级。
 

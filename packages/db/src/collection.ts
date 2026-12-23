@@ -944,7 +944,7 @@ export async function getReleasesByRepoId(
     .select()
     .from(releases)
     .where(eq(releases.repoId, repoId))
-    .orderBy(desc(releases.createdAt))
+    .orderBy(desc(sql`COALESCE(${releases.publishedAt}, ${releases.createdAt})`), desc(releases.id))
     .limit(limit);
 }
 
