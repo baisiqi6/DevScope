@@ -42,12 +42,29 @@ export type SbomSnapshot =
   | { status: "failure"; error: string }
   | { status: "skipped" };
 
+export type RepositoryContributionSignalsData = Required<Pick<NewRepository,
+  | "openIssueCount"
+  | "openPrCount"
+  | "recentMergedPrCount"
+  | "recentExternalMergedPrCount"
+  | "latestMergedPrAt"
+  | "aiPolicyFiles"
+  | "aiPolicyExcerpts"
+  | "contributionSignalsFetchedAt"
+>>;
+
+export type ContributionSignalsSnapshot =
+  | { status: "success"; signals: RepositoryContributionSignalsData }
+  | { status: "failure"; error: string }
+  | { status: "skipped" };
+
 export interface RepositoryCollectionSnapshot {
-  repository: Omit<NewRepository, "id" | "createdAt" | "updatedAt" | "sbomPackages">;
+  repository: Omit<NewRepository, "id" | "createdAt" | "updatedAt" | "sbomPackages" | keyof RepositoryContributionSignalsData>;
   chunks: Omit<NewRepoChunk, "id" | "createdAt" | "repoId">[];
   hackernews: SourceSnapshot<Omit<NewHackernewsItem, "id" | "createdAt" | "repoId">>;
   releases: SourceSnapshot<Omit<NewRelease, "repoId" | "fetchedAt">>;
   sbom: SbomSnapshot;
+  contributionSignals?: ContributionSignalsSnapshot;
   allowNewStableIdentity?: boolean;
 }
 
@@ -193,6 +210,9 @@ export async function commitRepositoryCollectionSnapshot(
     const sbomData = input.sbom.status === "success"
       ? { sbomPackages: input.sbom.packages }
       : {};
+    const contributionSignalsData = input.contributionSignals?.status === "success"
+      ? input.contributionSignals.signals
+      : {};
     let repository: Repository;
 
     if (existing) {
@@ -201,6 +221,7 @@ export async function commitRepositoryCollectionSnapshot(
         .set({
           ...stableData,
           ...sbomData,
+          ...contributionSignalsData,
           updatedAt: nextCollectionVersion(),
         })
         .where(eq(repositories.id, existing.id))
@@ -228,6 +249,7 @@ export async function commitRepositoryCollectionSnapshot(
         .values({
           ...stableData,
           ...sbomData,
+          ...contributionSignalsData,
           updatedAt: collectionVersionNow(),
         })
         .returning();

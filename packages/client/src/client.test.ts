@@ -28,6 +28,17 @@ function createClientWithMockFetch(responses: Record<string, unknown>): DevScope
   });
 }
 
+const contributionSignals = {
+  openIssueCount: 0,
+  openPrCount: 2,
+  recentMergedPrCount: 5,
+  recentExternalMergedPrCount: 1,
+  latestMergedPrAt: "2026-08-18T00:00:00.000Z",
+  aiPolicyFiles: ["AGENTS.md"],
+  aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+  contributionSignalsFetchedAt: "2026-08-19T00:00:00.000Z",
+};
+
 describe("DevScope Client 新增方法", () => {
   it("请求、查询并读取外部资源正文时校验输出", async () => {
     const client = createClientWithMockFetch({
@@ -90,6 +101,33 @@ describe("DevScope Client 新增方法", () => {
 
     const result = await client.updateRepoNote(1, "测试备注");
     expect(result).toEqual({ success: true });
+  });
+
+  it("preserves contribution signals in list and detail, including missing and null values", async () => {
+    const summary = {
+      id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
+      url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
+      licenseStatus: "unknown" as const,
+    };
+    const collected = { ...summary, ...contributionSignals };
+    const uncollected = { ...summary, id: 2, openIssueCount: null, contributionSignalsFetchedAt: null };
+    const legacy = { ...summary, id: 3 };
+    const detail = {
+      ...collected,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      chunkStats: { total: 0, readme: 0, issues: 0, commits: 0 },
+    };
+    const client = createClientWithMockFetch({
+      "/getRepositories": [collected, uncollected, legacy],
+      "/getRepository?": detail,
+    });
+    await expect(client.listRepositories()).resolves.toEqual([collected, uncollected, legacy]);
+    await expect(client.getRepository(1)).resolves.toEqual(detail);
+
+    const invalid = createClientWithMockFetch({
+      "/getRepositories": [{ ...collected, aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "" }] }],
+    });
+    await expect(invalid.listRepositories()).rejects.toThrow();
   });
 
   it("getGroupWithMembers 调用 query 并校验输出", async () => {
@@ -179,6 +217,7 @@ describe("DevScope Client 新增方法", () => {
           stars: 1,
           forks: 0,
           openIssues: 0,
+          ...contributionSignals,
           language: "TypeScript",
           license: "MIT",
           licenseStatus: "standard_open_source",
@@ -204,6 +243,7 @@ describe("DevScope Client 新增方法", () => {
     await expect(client.getGroupTree()).resolves.toEqual(tree);
     const result = await client.getAggregateGroupWithMembers(1);
     expect(result.group.aggregateRepoCount).toBe(1);
+    expect(result.members[0].repository).toMatchObject(contributionSignals);
     expect(result.members[0].memberships[0]).toMatchObject({ groupId: 2, isDirect: false });
   });
 

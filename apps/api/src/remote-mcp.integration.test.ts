@@ -1,6 +1,8 @@
 import {
   auditEvents,
   createPersonalAccessToken,
+  groupMembers,
+  repositoryGroups,
   repositories,
   revokePersonalAccessToken,
   users,
@@ -20,6 +22,17 @@ vi.mock("./scheduler", () => { throw new Error("Integration must not load the sc
 const connectionString = process.env.TEST_DATABASE_URL;
 const origin = "https://devscope.test";
 const pepper = "synthetic-remote-mcp-integration-pepper";
+
+const contributionSignals = {
+  openIssueCount: 0,
+  openPrCount: 2,
+  recentMergedPrCount: 5,
+  recentExternalMergedPrCount: 1,
+  latestMergedPrAt: "2026-08-18T00:00:00.000Z",
+  aiPolicyFiles: ["AGENTS.md"],
+  aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+  contributionSignalsFetchedAt: "2026-08-19T00:00:00.000Z",
+};
 
 describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated PostgreSQL 16", () => {
   let pool: pg.Pool;
@@ -49,6 +62,11 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
     [repoA, repoB] = await db.insert(repositories).values(["a", "b"].map((name, index) => ({
       name, owner: "remote-mcp", fullName: "remote-mcp/" + name,
       url: "https://github.com/remote-mcp/" + name, githubRepositoryId: String(840010 + index),
+      ...(index === 0 ? {
+        ...contributionSignals,
+        latestMergedPrAt: new Date(contributionSignals.latestMergedPrAt),
+        contributionSignalsFetchedAt: new Date(contributionSignals.contributionSignalsFetchedAt),
+      } : {}),
     }))).returning();
     await db.insert(userWatchedRepositories).values([
       { userId: a.id, repoId: repoA.id, repoFullName: repoA.fullName, notes: "A note" },
@@ -103,6 +121,22 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
         .toMatchObject({ id: own.id, fullName: own.fullName });
       expect(await tool(pat.token, "devscope_get_repository", { repoId: other.id }))
         .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
+    }
+  });
+
+  it("exposes contribution signals in list, detail and group tools for the owning PAT", async () => {
+    const [group] = await db.insert(repositoryGroups).values({ name: "Signals", userId: a.id }).returning();
+    await db.insert(groupMembers).values({ groupId: group.id, repoId: repoA.id });
+    expect(toolData(await tool(readA.token, "devscope_list_repositories", {})))
+      .toEqual([expect.objectContaining(contributionSignals)]);
+    expect(toolData(await tool(readA.token, "devscope_get_repository", { repoId: repoA.id })))
+      .toMatchObject(contributionSignals);
+    expect(toolData(await tool(readB.token, "devscope_get_repository", { repoId: repoB.id })))
+      .toMatchObject({ openIssueCount: null, aiPolicyExcerpts: null, contributionSignalsFetchedAt: null });
+    for (const name of ["devscope_get_group_members", "devscope_get_aggregate_group_members"]) {
+      expect(toolData(await tool(readA.token, name, { groupId: group.id }))).toMatchObject({
+        members: [{ repository: contributionSignals }],
+      });
     }
   });
 

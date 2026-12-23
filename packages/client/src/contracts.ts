@@ -8,6 +8,7 @@ import {
   externalResourceContentStatusOutputSchema,
   externalResourceContentOutputSchema,
   enableExternalResourceContentOutputSchema,
+  repositoryContributionSignalsFields,
   repositoryDetailSchema,
   repositoryGroupSchema,
   repositoryGroupTreeSchema,
@@ -33,6 +34,7 @@ export const healthResultSchema = z.object({
 export type HealthResult = z.infer<typeof healthResultSchema>;
 
 export const repositorySummarySchema = z.object({
+  ...repositoryContributionSignalsFields,
   id: z.number(),
   fullName: z.string(),
   name: z.string(),

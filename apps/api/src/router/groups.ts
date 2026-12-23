@@ -119,7 +119,17 @@ export const groupsRouter = router({
       const userId = await resolveRequestUserId(ctx);
       const view = await getAggregateRepositoryGroupView(ctx.db, userId, input.groupId);
       if (!view) throw new TRPCError({ code: "NOT_FOUND", message: "分组不存在或无权访问" });
-      return view;
+      return {
+        ...view,
+        members: view.members.map(({ repository, ...member }) => ({
+          ...member,
+          repository: {
+            ...repository,
+            latestMergedPrAt: repository.latestMergedPrAt?.toISOString() ?? null,
+            contributionSignalsFetchedAt: repository.contributionSignalsFetchedAt?.toISOString() ?? null,
+          },
+        })),
+      };
     }),
 
   /**
@@ -174,6 +184,14 @@ export const groupsRouter = router({
                 stars: repositories.stars,
                 forks: repositories.forks,
                 openIssues: repositories.openIssues,
+                openIssueCount: repositories.openIssueCount,
+                openPrCount: repositories.openPrCount,
+                recentMergedPrCount: repositories.recentMergedPrCount,
+                recentExternalMergedPrCount: repositories.recentExternalMergedPrCount,
+                latestMergedPrAt: repositories.latestMergedPrAt,
+                aiPolicyFiles: repositories.aiPolicyFiles,
+                aiPolicyExcerpts: repositories.aiPolicyExcerpts,
+                contributionSignalsFetchedAt: repositories.contributionSignalsFetchedAt,
                 language: repositories.language,
                 license: repositories.license,
                 licenseStatus: repositories.licenseStatus,
@@ -205,6 +223,8 @@ export const groupsRouter = router({
               return {
                 ...repo,
                 lastFetchedAt: repo.lastFetchedAt?.toISOString() ?? null,
+                latestMergedPrAt: repo.latestMergedPrAt?.toISOString() ?? null,
+                contributionSignalsFetchedAt: repo.contributionSignalsFetchedAt?.toISOString() ?? null,
                 starredAt: repo.starredAt?.toISOString() ?? null,
               };
             })()
@@ -588,7 +608,7 @@ export const groupsQueryRouter = router({
     const userId = await resolveRequestUserId(ctx);
 
     // 用户仓库关联是可见性边界；只排除当前用户已经分组的仓库。
-    return db
+    const repos = await db
       .select({
         id: repositories.id,
         fullName: repositories.fullName,
@@ -599,6 +619,14 @@ export const groupsQueryRouter = router({
         stars: repositories.stars,
         forks: repositories.forks,
         openIssues: repositories.openIssues,
+        openIssueCount: repositories.openIssueCount,
+        openPrCount: repositories.openPrCount,
+        recentMergedPrCount: repositories.recentMergedPrCount,
+        recentExternalMergedPrCount: repositories.recentExternalMergedPrCount,
+        latestMergedPrAt: repositories.latestMergedPrAt,
+        aiPolicyFiles: repositories.aiPolicyFiles,
+        aiPolicyExcerpts: repositories.aiPolicyExcerpts,
+        contributionSignalsFetchedAt: repositories.contributionSignalsFetchedAt,
         language: repositories.language,
         license: repositories.license,
         licenseStatus: repositories.licenseStatus,
@@ -626,6 +654,12 @@ export const groupsQueryRouter = router({
         )`,
       ))
       .orderBy(desc(repositories.stars));
+
+    return repos.map((repo) => ({
+      ...repo,
+      latestMergedPrAt: repo.latestMergedPrAt?.toISOString() ?? null,
+      contributionSignalsFetchedAt: repo.contributionSignalsFetchedAt?.toISOString() ?? null,
+    }));
   }),
 
   /**

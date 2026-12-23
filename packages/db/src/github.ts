@@ -43,6 +43,158 @@ export interface GitHubRepoInfo {
   pushedAt: Date;
 }
 
+export type GitHubAiPolicyExcerpt = { path: string; excerpt: string };
+
+export interface GitHubContributionSignals {
+  openIssueCount: number;
+  openPrCount: number;
+  recentMergedPrCount: number;
+  recentExternalMergedPrCount: number;
+  latestMergedPrAt: Date | null;
+  aiPolicyFiles: string[];
+  aiPolicyExcerpts: GitHubAiPolicyExcerpt[];
+  fetchedAt: Date;
+}
+
+interface MergedPullRequestNode {
+  mergedAt?: string | null;
+  isCrossRepository?: boolean;
+  authorAssociation?: string | null;
+  author?: { __typename?: string; login?: string | null } | null;
+}
+
+const externalAssociations = new Set(["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"]);
+const maintainerAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+export function summarizeMergedPullRequests(nodes: readonly (MergedPullRequestNode | null)[]) {
+  let recentMergedPrCount = 0;
+  let recentExternalMergedPrCount = 0;
+  let latestMergedPrAt: Date | null = null;
+
+  for (const node of nodes) {
+    if (typeof node?.mergedAt !== "string") continue;
+    if (node.author?.__typename === "Bot" || node.author?.login?.toLowerCase().endsWith("[bot]")) {
+      continue;
+    }
+    recentMergedPrCount++;
+    const mergedAt = new Date(node.mergedAt);
+    if (!Number.isNaN(mergedAt.getTime()) && (!latestMergedPrAt || mergedAt > latestMergedPrAt)) {
+      latestMergedPrAt = mergedAt;
+    }
+    const association = node.authorAssociation ?? "";
+    if (externalAssociations.has(association) ||
+      (node.isCrossRepository === true && !maintainerAssociations.has(association))) {
+      recentExternalMergedPrCount++;
+    }
+  }
+
+  return { recentMergedPrCount, recentExternalMergedPrCount, latestMergedPrAt };
+}
+
+// Alias 顺序也是路径与摘录的优先级。
+const aiPolicyPaths = {
+  aiPolicy: "AI_POLICY.md",
+  githubAiPolicy: ".github/AI_POLICY.md",
+  docsAiPolicy: "docs/AI_POLICY.md",
+  agents: "AGENTS.md",
+  githubAgents: ".github/AGENTS.md",
+  claude: "CLAUDE.md",
+  githubClaude: ".github/CLAUDE.md",
+  contributing: "CONTRIBUTING.md",
+  githubContributing: ".github/CONTRIBUTING.md",
+  docsContributing: "docs/CONTRIBUTING.md",
+} as const;
+
+interface PolicyObject {
+  __typename?: string;
+  byteSize?: number;
+  isBinary?: boolean | null;
+  text?: string | null;
+}
+
+type PolicyObjects = Partial<Record<keyof typeof aiPolicyPaths, PolicyObject | null>>;
+
+const aiCollaborationKeywords = /\b(?:ai|llms?|gpt|chatgpt|claude|copilot|cursor|generative|vibe[- ]?cod\w*|machine[- ]?generated|ai[- ]?(?:generated|assisted)|slop|automated pr)\b|人工智能|大模型|生成式|AI\s*(?:生成|辅助|工具)/i;
+
+function cleanPolicyText(text: string): string {
+  return text
+    .replace(/<\/?[a-z][^<>]*>/gi, " ")
+    .replace(/\[!\[[^[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, " ")
+    .replace(/!\[[^[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, " ")
+    .replace(/\[([^[\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
+    .replace(/^[ \t]*(?:#{1,6}|[-+*]|\d+[.)])[ \t]+/gm, "")
+    .replace(/\bhttps?:\/\/[^\s<>"'\x60]+/gi, (url) => url.replace(/\?[^#]*/, ""))
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(/(?<![\w.+%'-])[\w.+%'-]+@[\w.-]+\.[a-z]{2,}/gi, "[redacted-email]")
+    .replace(/\b(?:bearer[ \t]+[a-z0-9._~+\/=-]+|(?:gh[pousr]_|github_pat_|sk-|dsk_)[a-z0-9_-]+)/gi, "[redacted-token]")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractAiPolicySignals(objects: PolicyObjects) {
+  const aiPolicyFiles: string[] = [];
+  const aiPolicyExcerpts: GitHubAiPolicyExcerpt[] = [];
+
+  for (const alias of Object.keys(aiPolicyPaths) as Array<keyof typeof aiPolicyPaths>) {
+    const path = aiPolicyPaths[alias];
+    const blob = objects[alias];
+    if (!blob || (typeof blob.byteSize !== "number" && blob.__typename !== "Blob")) continue;
+    // 固定 alias 表的路径唯一，且总数低于 16。
+    aiPolicyFiles.push(path);
+    if (aiPolicyExcerpts.length >= 4 || blob.isBinary || (blob.byteSize ?? 0) > 512 * 1024 || !blob.text) {
+      continue;
+    }
+
+    const text = blob.text
+      .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]{0,3}\1[`~]*[ \t]*(?=\r?$)|(?![\s\S]))/gm, "\n\n")
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, " ");
+    const excerptSource = path.endsWith("CONTRIBUTING.md")
+      ? text.split(/\r?\n[ \t]*\r?\n|\r?\n(?=[ \t]*#{2,6}[ \t]+)/)
+          .map(cleanPolicyText)
+          .find((paragraph) => aiCollaborationKeywords.test(paragraph))
+      : cleanPolicyText(text);
+    if (!excerptSource) continue;
+
+    const excerpt = excerptSource.length > 240
+      ? excerptSource.slice(0, 239).replace(/[\uD800-\uDBFF]$/, "") + "…"
+      : excerptSource;
+    const entry = { path, excerpt };
+    if (Buffer.byteLength(JSON.stringify([...aiPolicyExcerpts, entry])) <= 4096) {
+      aiPolicyExcerpts.push(entry);
+    }
+  }
+
+  return { aiPolicyFiles, aiPolicyExcerpts };
+}
+
+const contributionSignalsQuery = `
+  query RepositoryContributionSignals($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      isPrivate
+      issues(states: OPEN) { totalCount }
+      pullRequests(states: OPEN) { totalCount }
+      mergedPullRequests: pullRequests(first: 20, states: MERGED, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        nodes { mergedAt isCrossRepository authorAssociation author { __typename login } }
+      }
+      ${Object.entries(aiPolicyPaths).map(([alias, path]) => `${alias}: object(expression: "HEAD:${path}") { __typename ... on Blob { byteSize isBinary text } }`).join("\n      ")}
+    }
+  }
+`;
+
+// Octokit 的限流重试独立于 5xx 重试。探针遇到限流时直接交给快照失败分支。
+function handleRateLimit(message: string) {
+  return (
+    retryAfter: number,
+    options: { method: string; url: string; request: { retries?: number; retryCount?: number } },
+    octokit: { log: Pick<Console, "warn" | "info"> },
+  ) => {
+    octokit.log.warn(`${message} for request ${options.method} ${options.url}`);
+    if (options.request.retries === 0 || options.request.retryCount !== 0) return false;
+    octokit.log.info(`Retrying after ${retryAfter} seconds!`);
+    return true;
+  };
+}
+
 /**
  * Release 数据
  */
@@ -303,12 +455,50 @@ async function requirePublicRepository(repository: Promise<GitHubRepoInfo>): Pro
  */
 export class GitHubCollector {
   private octokit: Octokit;
+  private readonly hasAuth: boolean;
 
   constructor(token?: string, options?: GitHubCollectorOptions) {
     const allowEnvFallback = options?.allowEnvFallback !== false;
     const auth = allowEnvFallback ? token || process.env.GITHUB_TOKEN : token?.trim();
     if (!allowEnvFallback && !auth) throw new GitHubCredentialRequiredError();
-    this.octokit = new Octokit({ auth });
+    this.hasAuth = Boolean(auth);
+    this.octokit = new Octokit({
+      auth,
+      throttle: {
+        onRateLimit: handleRateLimit("Request quota exhausted"),
+        onSecondaryRateLimit: handleRateLimit("SecondaryRateLimit detected"),
+      },
+    });
+  }
+
+  hasAuthToken(): boolean {
+    return this.hasAuth;
+  }
+
+  async getContributionSignals(
+    owner: string,
+    repo: string,
+    options?: { publicOnly?: boolean },
+  ): Promise<GitHubContributionSignals> {
+    const { repository } = await this.octokit.graphql<{
+      repository: (PolicyObjects & {
+        isPrivate?: boolean;
+        issues: { totalCount: number };
+        pullRequests: { totalCount: number };
+        mergedPullRequests: { nodes: (MergedPullRequestNode | null)[] | null };
+      }) | null;
+    }>(contributionSignalsQuery, { owner, name: repo, request: { retries: 0 } });
+
+    if (!repository) throw new Error("GitHub GraphQL returned no repository for " + owner + "/" + repo);
+    if (options?.publicOnly && repository.isPrivate !== false) throw new PrivateRepositoryNotAllowedError();
+
+    return {
+      openIssueCount: repository.issues.totalCount,
+      openPrCount: repository.pullRequests.totalCount,
+      ...summarizeMergedPullRequests(repository.mergedPullRequests.nodes ?? []),
+      ...extractAiPolicySignals(repository),
+      fetchedAt: new Date(),
+    };
   }
 
   /**

@@ -31,6 +31,14 @@ function normalizeRepository(repo: {
   stars?: number | null;
   forks?: number | null;
   openIssues?: number | null;
+  openIssueCount?: Repository['openIssueCount'];
+  openPrCount?: Repository['openPrCount'];
+  recentMergedPrCount?: Repository['recentMergedPrCount'];
+  recentExternalMergedPrCount?: Repository['recentExternalMergedPrCount'];
+  aiPolicyFiles?: Repository['aiPolicyFiles'];
+  aiPolicyExcerpts?: Repository['aiPolicyExcerpts'];
+  latestMergedPrAt?: string | Date | null;
+  contributionSignalsFetchedAt?: string | Date | null;
   language?: string | null;
   license?: string | null;
   lastFetchedAt?: string | Date | null;
@@ -47,6 +55,18 @@ function normalizeRepository(repo: {
     stars: repo.stars ?? 0,
     forks: repo.forks ?? 0,
     openIssues: repo.openIssues ?? 0,
+    openIssueCount: repo.openIssueCount ?? null,
+    openPrCount: repo.openPrCount ?? null,
+    recentMergedPrCount: repo.recentMergedPrCount ?? null,
+    recentExternalMergedPrCount: repo.recentExternalMergedPrCount ?? null,
+    aiPolicyFiles: repo.aiPolicyFiles ?? null,
+    aiPolicyExcerpts: repo.aiPolicyExcerpts ?? null,
+    latestMergedPrAt: typeof repo.latestMergedPrAt === 'string'
+      ? repo.latestMergedPrAt
+      : repo.latestMergedPrAt?.toISOString() ?? null,
+    contributionSignalsFetchedAt: typeof repo.contributionSignalsFetchedAt === 'string'
+      ? repo.contributionSignalsFetchedAt
+      : repo.contributionSignalsFetchedAt?.toISOString() ?? null,
     language: repo.language ?? undefined,
     license: repo.license ?? undefined,
     lastFetchedAt:

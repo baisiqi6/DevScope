@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import pg from "pg";
+import { readFileSync } from "node:fs";
 import {
   deriveTestDatabaseName,
   resolveIntegrationGate,
@@ -105,6 +106,65 @@ describeIntegration("migration matrix on PostgreSQL", () => {
     expect(drift).toEqual([]);
     const journalRows = await pool.query("select count(*)::int as n from drizzle.__drizzle_migrations");
     expect(journalRows.rows[0].n).toBe(listMigrationFiles().length);
+  });
+
+  it("0019 → 0020 preserves legacy repositories, enforces constraints and supports rollback", async () => {
+    const matrixUrl = await createMatrixDatabase();
+    await applyMigrationRange(matrixUrl, 0, 19);
+    const client = new pg.Client({ connectionString: matrixUrl });
+    await client.connect();
+    try {
+      await client.query(`
+        INSERT INTO repositories (full_name, name, owner, url, open_issues)
+        VALUES ('matrix/legacy', 'legacy', 'matrix', 'https://github.test/matrix/legacy', 9)
+      `);
+      expect(await applyMigrationRange(matrixUrl, 20, 20)).toEqual([expect.stringMatching(/^0020_/)]);
+      const { rows } = await client.query(`
+        SELECT open_issues, open_issue_count, open_pr_count, recent_merged_pr_count,
+          recent_external_merged_pr_count, latest_merged_pr_at, ai_policy_files, ai_policy_excerpts,
+          contribution_signals_fetched_at FROM repositories WHERE full_name = 'matrix/legacy'
+      `);
+      expect(rows).toEqual([{
+        open_issues: 9, open_issue_count: null, open_pr_count: null, recent_merged_pr_count: null,
+        recent_external_merged_pr_count: null, latest_merged_pr_at: null, ai_policy_files: null,
+        ai_policy_excerpts: null, contribution_signals_fetched_at: null,
+      }]);
+
+      for (const [assignment, constraint] of [
+        ["open_issue_count = -1", "open_issue_count_nonneg"],
+        ["open_pr_count = -1", "open_pr_count_nonneg"],
+        ["recent_merged_pr_count = -1", "recent_merged_pr_count_nonneg"],
+        ["recent_external_merged_pr_count = -1", "recent_external_merged_pr_count_valid"],
+        ["recent_merged_pr_count = 1, recent_external_merged_pr_count = 2", "recent_external_merged_pr_count_valid"],
+        ["ai_policy_files = to_jsonb(array_fill('AGENTS.md'::text, ARRAY[17]))", "ai_policy_files_shape"],
+        ["ai_policy_excerpts = to_jsonb(array_fill('excerpt'::text, ARRAY[9]))", "ai_policy_excerpts_shape"],
+        ["ai_policy_excerpts = jsonb_build_array(repeat('规', 1400))", "ai_policy_excerpts_shape"],
+      ]) {
+        await expect(client.query(`UPDATE repositories SET ${assignment} WHERE full_name = 'matrix/legacy'`))
+          .rejects.toMatchObject({ code: "23514", constraint: "repositories_" + constraint });
+      }
+      await client.query(`
+        UPDATE repositories SET open_issue_count = 2, open_pr_count = 1, recent_merged_pr_count = 0,
+          recent_external_merged_pr_count = 0, ai_policy_files = '[]', ai_policy_excerpts = '[]'
+        WHERE full_name = 'matrix/legacy'
+      `);
+      const rollback = readFileSync(new URL("../drizzle/rollback/0020_contribution_signals.sql", import.meta.url), "utf8");
+      await client.query(rollback);
+      const restored = await client.query("SELECT * FROM repositories WHERE full_name = 'matrix/legacy'");
+      expect(restored.rows).toHaveLength(1);
+      expect(restored.rows[0].open_issues).toBe(9);
+      for (const key of Object.keys(rows[0]).filter((key) => key !== "open_issues")) {
+        expect(restored.rows[0]).not.toHaveProperty(key);
+      }
+      const rolledBackJournal = await client.query(
+        "SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at = 1797996362195",
+      );
+      expect(rolledBackJournal.rows).toEqual([]);
+      expect(await applyMigrationRange(matrixUrl, 20, 20)).toEqual([expect.stringMatching(/^0020_/)]);
+      expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
+    } finally {
+      await client.end();
+    }
   });
 
   it("drift 校验：篡改库内 hash 或多余 journal 行都能检出", async () => {
@@ -315,6 +375,7 @@ describeIntegration("migration matrix on PostgreSQL", () => {
         .rejects.toMatchObject({ code: "23505", constraint: "github_discovery_entries_snapshot_repo_unique" });
       await client.query("delete from github_discovery_snapshots where id = $1", [snapshot.id]);
       expect((await client.query("select id from github_discovery_entries where snapshot_id = $1", [snapshot.id])).rows).toEqual([]);
+      await applyMigrationRange(matrixUrl, 20, listMigrationFiles().at(-1)!.index);
       expect(await verifyMigrationJournal(matrixUrl)).toEqual([]);
     } finally {
       await client.end();

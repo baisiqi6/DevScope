@@ -111,6 +111,38 @@ describe("DevScope CLI", () => {
     expect(client.listRepositories).toHaveBeenCalledWith({ limit: 10, offset: 20 });
   });
 
+  it("repo list and repo get print deterministic contribution signals as JSON", async () => {
+    const client = createStubClient();
+    const repository = {
+      id: 1, fullName: "owner/repo", name: "repo", owner: "owner",
+      url: "https://github.com/owner/repo", stars: 1, forks: 0, openIssues: 2,
+      licenseStatus: "unknown" as const,
+      openIssueCount: 0,
+      openPrCount: 2,
+      recentMergedPrCount: 5,
+      recentExternalMergedPrCount: 1,
+      latestMergedPrAt: "2026-08-18T00:00:00.000Z",
+      aiPolicyFiles: ["AGENTS.md"],
+      aiPolicyExcerpts: [{ path: "AGENTS.md", excerpt: "Review AI patches." }],
+      contributionSignalsFetchedAt: "2026-08-19T00:00:00.000Z",
+    };
+    const detail = {
+      ...repository,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      chunkStats: { total: 0, readme: 0, issues: 0, commits: 0 },
+    };
+    vi.mocked(client.listRepositories).mockResolvedValue([repository]);
+    vi.mocked(client.getRepository).mockResolvedValue(detail);
+    for (const [args, result] of [
+      [["repo", "list"], [repository]],
+      [["repo", "get", "1"], detail],
+    ] as const) {
+      const stdout = captureOutput();
+      expect(await runCli([...args], { stdout: stdout.output, createClient: () => client })).toBe(0);
+      expect(JSON.parse(stdout.read())).toEqual(result);
+    }
+  });
+
   it("仓库归档/恢复与删除要求显式确认", async () => {
     const stdout = captureOutput();
     const stderr = captureOutput();

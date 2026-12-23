@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import type { Repository, RepositoryGroup } from '@devscope/shared';
-import { Archive, Check, ChevronRight, CircleDot, GitFork, Pencil, Scale, Star, Trash2, X } from 'lucide-react';
+import { Archive, Check, ChevronRight, CircleDot, GitFork, GitPullRequest, Pencil, Scale, Star, Trash2, X } from 'lucide-react';
 import type { ViewMode } from './view-toggle';
 import { Button } from './ui/button';
 import { Card, CardContent } from './ui/card';
@@ -65,6 +65,9 @@ export function RepositoryCard({
   );
 
   const displayDescription = savedNote || repository.description;
+  const { openIssueCount, openPrCount, recentMergedPrCount, recentExternalMergedPrCount, aiPolicyFiles, aiPolicyExcerpts } = repository;
+  const hasOpenCounts = openIssueCount != null && openPrCount != null;
+  const externalCount = recentExternalMergedPrCount ?? 0;
 
   const handleSaveNote = () => {
     updateNoteMutation.mutate({
@@ -213,7 +216,8 @@ export function RepositoryCard({
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
               <Metric icon={Star} label="Star" value={repository.stars} />
               <Metric icon={GitFork} label="Fork" value={repository.forks} />
-              <Metric icon={CircleDot} label="Issue" value={repository.openIssues} />
+              <Metric icon={CircleDot} label="Issue" value={hasOpenCounts ? openIssueCount : repository.openIssues} />
+              {hasOpenCounts && <Metric icon={GitPullRequest} label="PR" value={openPrCount} />}
               {repository.license && (
                 <span className="inline-flex items-center gap-1.5">
                   <Scale className="h-3.5 w-3.5" />
@@ -224,6 +228,34 @@ export function RepositoryCard({
                 <span>采集于 {new Date(repository.lastFetchedAt).toLocaleDateString('zh-CN')}</span>
               )}
             </div>
+            {(recentMergedPrCount != null || !!aiPolicyFiles?.length) && (
+              <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                {recentMergedPrCount != null && (
+                  <span className="rounded-md border px-2 py-0.5">
+                    {recentMergedPrCount === 0
+                      ? '近20合入 0 PR'
+                      : `外部 PR ${externalCount}/${recentMergedPrCount} (${Math.round(100 * externalCount / recentMergedPrCount)}%)`}
+                  </span>
+                )}
+                {aiPolicyFiles?.slice(0, 3).map((path) => {
+                  const matchedExcerpt = aiPolicyExcerpts?.find((item) => item.path === path);
+                  return (
+                    <span
+                      key={path}
+                      title={matchedExcerpt
+                        ? `${path}\n${matchedExcerpt.excerpt}`
+                        : path}
+                      className="rounded-md border px-2 py-0.5"
+                    >
+                      {path.split('/').at(-1)}
+                    </span>
+                  );
+                })}
+                {aiPolicyFiles && aiPolicyFiles.length > 3 && (
+                  <span className="rounded-md border px-2 py-0.5">+{aiPolicyFiles.length - 3}</span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className={cn('flex shrink-0 items-center gap-2', viewMode === 'card' && 'mt-auto self-start')}>

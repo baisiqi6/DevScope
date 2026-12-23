@@ -435,6 +435,14 @@ export const repositories = pgTable("repositories", {
   forks: integer("forks").default(0),
   /** 开放 Issues 数量 */
   openIssues: integer("open_issues").default(0),
+  openIssueCount: integer("open_issue_count"),
+  openPrCount: integer("open_pr_count"),
+  recentMergedPrCount: integer("recent_merged_pr_count"),
+  recentExternalMergedPrCount: integer("recent_external_merged_pr_count"),
+  latestMergedPrAt: timestamp("latest_merged_pr_at"),
+  aiPolicyFiles: jsonb("ai_policy_files").$type<string[]>(),
+  aiPolicyExcerpts: jsonb("ai_policy_excerpts").$type<Array<{ path: string; excerpt: string }>>(),
+  contributionSignalsFetchedAt: timestamp("contribution_signals_fetched_at"),
   /** 主要语言 */
   language: text("language"),
   /** 许可证 */
@@ -475,6 +483,12 @@ export const repositories = pgTable("repositories", {
   embedding: vector("embedding", { dimensions: 1024 }),
 }, (table) => ({
   ownerIdx: index("repositories_owner_idx").on(table.owner),
+  openIssueCountNonneg: check("repositories_open_issue_count_nonneg", sql`${table.openIssueCount} IS NULL OR ${table.openIssueCount} >= 0`),
+  openPrCountNonneg: check("repositories_open_pr_count_nonneg", sql`${table.openPrCount} IS NULL OR ${table.openPrCount} >= 0`),
+  recentMergedPrCountNonneg: check("repositories_recent_merged_pr_count_nonneg", sql`${table.recentMergedPrCount} IS NULL OR ${table.recentMergedPrCount} >= 0`),
+  recentExternalMergedPrCountValid: check("repositories_recent_external_merged_pr_count_valid", sql`${table.recentExternalMergedPrCount} IS NULL OR (${table.recentExternalMergedPrCount} >= 0 AND (${table.recentMergedPrCount} IS NULL OR ${table.recentExternalMergedPrCount} <= ${table.recentMergedPrCount}))`),
+  aiPolicyFilesShape: check("repositories_ai_policy_files_shape", sql`${table.aiPolicyFiles} IS NULL OR (jsonb_typeof(${table.aiPolicyFiles}) = 'array' AND jsonb_array_length(${table.aiPolicyFiles}) <= 16)`),
+  aiPolicyExcerptsShape: check("repositories_ai_policy_excerpts_shape", sql`${table.aiPolicyExcerpts} IS NULL OR (jsonb_typeof(${table.aiPolicyExcerpts}) = 'array' AND jsonb_array_length(${table.aiPolicyExcerpts}) <= 8 AND octet_length(${table.aiPolicyExcerpts}::text) <= 4096)`),
   starsIdx: index("repositories_stars_idx").on(table.stars),
   lastFetchedAtIdx: index("repositories_last_fetched_at_idx").on(table.lastFetchedAt),
   embeddingStatusIdx: index("repositories_embedding_status_idx").on(table.embeddingStatus),

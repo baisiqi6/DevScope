@@ -635,7 +635,26 @@ export type CollectionResult = z.infer<typeof collectionResultSchema>;
  * 仓库信息 Schema
  * @description 仓库的基本信息
  */
+export const repositoryAiPolicyExcerptSchema = z.object({
+  path: z.string().min(1),
+  excerpt: z.string().min(1),
+});
+
+export type RepositoryAiPolicyExcerpt = z.infer<typeof repositoryAiPolicyExcerptSchema>;
+
+export const repositoryContributionSignalsFields = {
+  openIssueCount: z.number().int().nonnegative().nullable().optional(),
+  openPrCount: z.number().int().nonnegative().nullable().optional(),
+  recentMergedPrCount: z.number().int().nonnegative().nullable().optional(),
+  recentExternalMergedPrCount: z.number().int().nonnegative().nullable().optional(),
+  latestMergedPrAt: z.string().nullable().optional(),
+  aiPolicyFiles: z.array(z.string()).nullable().optional(),
+  aiPolicyExcerpts: z.array(repositoryAiPolicyExcerptSchema).nullable().optional(),
+  contributionSignalsFetchedAt: z.string().nullable().optional(),
+};
+
 export const repositorySchema = z.object({
+  ...repositoryContributionSignalsFields,
   /** 仓库唯一标识 */
   id: z.number(),
   /** GitHub 仓库全名 (owner/repo) */
@@ -691,6 +710,7 @@ export type ChunkStats = z.infer<typeof chunkStatsSchema>;
  * @description 包含完整信息的仓库详情，包括分块统计和 README
  */
 export const repositoryDetailSchema = z.object({
+  ...repositoryContributionSignalsFields,
   /** 仓库唯一标识 */
   id: z.number(),
   /** GitHub 仓库全名 (owner/repo) */

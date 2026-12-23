@@ -106,6 +106,19 @@ Worker 抓取并写入 `external_resource_contents`，不自动触发 embedding�
 
 验收：用同一 GitHub ID 的旧名和新名各同步一次，数据库始终只有一个实体，用户状态不丢失。
 
+### 外部贡献与 AI 协作信号
+
+`0020` 给 `repositories` 增加 8 个可空列，旧仓库保持 `NULL`，通过现有采集或刷新逐仓补齐。原 `open_issues` 保留 GitHub REST 口径。
+
+- `open_issue_count` 与 `open_pr_count` 分别记录 GitHub GraphQL 的开放 Issue 与开放 PR 数。
+- 按 `UPDATED_AT DESC` 抽样最多 20 条已合入 PR，再排除 Bot。`recent_merged_pr_count` 统计样本中的人工 PR 总数，`recent_external_merged_pr_count` 按作者关系与跨仓标记统计其中的外部 PR 数，`latest_merged_pr_at` 取人工 PR 中最大的有效合入时间。
+- `ai_policy_files` 保存探测到的 `AI_POLICY.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md` 路径。`ai_policy_excerpts` 保存最多 4 条脱敏摘录，单条最多 240 字符。`CONTRIBUTING.md` 只摘录命中 AI 协作关键词的段落。
+- `contribution_signals_fetched_at` 记录最近一次成功采集时间。8 列随仓库快照原子提交，跳过或探针失败时保留上一份成功数据。采集复用当前授权的 GitHub 凭据。
+
+CHECK 约束要求计数非负，且外部合入数在合入总数已知时不得超过合入总数。JSONB 路径和摘录必须为数组，分别最多 16 项和 8 项，摘录 JSONB 文本最多 4096 字节。
+
+`0020` 回滚 SQL 在同一事务内检查 Drizzle 迁移记录，遇到更新的已应用迁移时拒绝回滚。检查通过后删除 6 个 CHECK 约束及 8 个新增列（含信号数据），并同步删除 `0020` 的 Drizzle 迁移记录，使 `0020` 可以再次应用。
+
 ### 单父级仓库分组树
 
 `repository_groups.parent_id` 表示同一用户内的可空父级：`null` 是根级，一个分组最多一个父级，
