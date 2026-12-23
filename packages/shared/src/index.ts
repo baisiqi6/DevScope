@@ -1429,6 +1429,94 @@ export const aggregateGroupMembersInputSchema = z.object({
   groupId: z.number().int().positive(),
 });
 
+export const groupActivityDigestInputSchema = z.object({
+  groupId: z.number().int().positive(),
+  days: z.number().int().min(1).max(90).default(7),
+  includeSubgroups: z.boolean().default(true),
+});
+
+export type GroupActivityDigestInput = z.input<typeof groupActivityDigestInputSchema>;
+
+export const groupActivityDigestSourceGroupSchema = z.object({
+  groupId: z.number().int().positive(),
+  groupName: z.string(),
+  isDirect: z.boolean(),
+});
+
+export type GroupActivityDigestSourceGroup = z.infer<typeof groupActivityDigestSourceGroupSchema>;
+
+export const groupActivityDigestReleaseSchema = repositoryReleaseSchema.pick({
+  id: true,
+  tagName: true,
+  name: true,
+  publishedAt: true,
+  createdAt: true,
+  htmlUrl: true,
+  isPrerelease: true,
+}).extend({
+  repoId: z.number().int().positive(),
+  repoFullName: z.string(),
+  sourceGroups: z.array(groupActivityDigestSourceGroupSchema),
+});
+
+export type GroupActivityDigestRelease = z.infer<typeof groupActivityDigestReleaseSchema>;
+
+export const groupActivityDigestStaleRepositorySchema = z.object({
+  repoId: z.number().int().positive(),
+  fullName: z.string(),
+  url: z.string(),
+  priority: z.number().int().min(0).max(100),
+  lastFetchedAt: z.string().nullable(),
+  sourceGroups: z.array(groupActivityDigestSourceGroupSchema),
+});
+
+export type GroupActivityDigestStaleRepository = z.infer<typeof groupActivityDigestStaleRepositorySchema>;
+
+export const groupActivityDigestRepositorySchema = groupActivityDigestStaleRepositorySchema.extend({
+  language: z.string().nullable(),
+  stars: z.number().nullable(),
+  openIssueCount: z.number().int().nonnegative().nullable(),
+  openPrCount: z.number().int().nonnegative().nullable(),
+  recentMergedPrCount: z.number().int().nonnegative().nullable(),
+  recentExternalMergedPrCount: z.number().int().nonnegative().nullable(),
+  latestMergedPrAt: z.string().nullable(),
+  releasesInWindowCount: z.number().int().nonnegative(),
+  latestReleaseTag: z.string().nullable(),
+  latestReleaseAt: z.string().nullable(),
+  isStale: z.boolean(),
+});
+
+export type GroupActivityDigestRepository = z.infer<typeof groupActivityDigestRepositorySchema>;
+
+export const groupActivityDigestSchema = z.object({
+  group: repositoryGroupSchema.pick({ id: true, name: true }).extend({
+    id: z.number().int().positive(),
+    description: z.string().nullable(),
+    directRepoCount: z.number().int().nonnegative(),
+    aggregateRepoCount: z.number().int().nonnegative(),
+    includeSubgroups: z.boolean(),
+  }),
+  window: z.object({
+    days: groupActivityDigestInputSchema.shape.days.removeDefault(),
+    since: z.string(),
+    until: z.string(),
+  }),
+  summary: z.object({
+    repoCount: z.number().int().nonnegative(),
+    releaseCount: z.number().int().nonnegative(),
+    reposWithReleasesCount: z.number().int().nonnegative(),
+    reposWithRecentMergedPrCount: z.number().int().nonnegative(),
+    activeRepoCount: z.number().int().nonnegative(),
+    recentlyFetchedRepoCount: z.number().int().nonnegative(),
+    staleRepoCount: z.number().int().nonnegative(),
+  }),
+  recentReleases: z.array(groupActivityDigestReleaseSchema).max(100),
+  activeRepositories: z.array(groupActivityDigestRepositorySchema),
+  staleRepositories: z.array(groupActivityDigestStaleRepositorySchema),
+});
+
+export type GroupActivityDigest = z.infer<typeof groupActivityDigestSchema>;
+
 /**
  * 添加仓库到分组请求 Schema
  */

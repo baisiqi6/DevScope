@@ -9,6 +9,7 @@
 
 import { type DragEvent, useMemo, useRef, useState } from 'react';
 import { skipToken } from '@tanstack/react-query';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc';
 import { AnimatedBackground } from '@/components/animated-background';
 import { GroupTabs } from '@/components/group-tabs';
@@ -102,6 +103,156 @@ function normalizeRepository(repo: {
   };
 }
 
+function GroupActivityDigestCard({ groupId }: { groupId: number }) {
+  const [days, setDays] = useState(7);
+  const [includeSubgroups, setIncludeSubgroups] = useState(true);
+  const { data, isPending, error, refetch } = trpc.groups.getActivityDigest.useQuery(
+    { groupId, days, includeSubgroups },
+    { refetchOnWindowFocus: false },
+  );
+
+  return (
+    <Card className="mt-6 shadow-none">
+      <CardContent className="space-y-4 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">近期动态简报</h2>
+          <div className="flex flex-wrap gap-2">
+            <div role="group" aria-label="时间窗" className="flex gap-1">
+              {[7, 30].map((value) => (
+                <Button key={value} size="sm" variant={days === value ? 'secondary' : 'ghost'}
+                  aria-pressed={days === value} onClick={() => setDays(value)}>
+                  近 {value} 天
+                </Button>
+              ))}
+            </div>
+            <div role="group" aria-label="成员范围" className="flex gap-1">
+              {[true, false].map((value) => (
+                <Button key={String(value)} size="sm" variant={includeSubgroups === value ? 'secondary' : 'ghost'}
+                  aria-pressed={includeSubgroups === value} onClick={() => setIncludeSubgroups(value)}>
+                  {value ? '含子分组' : '仅直接成员'}
+                </Button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {isPending && <p role="status" className="text-sm text-muted-foreground">正在加载近期动态…</p>}
+        {error && (
+          <div className="flex items-center gap-3 text-sm" role="alert">
+            <span className="text-destructive">近期动态简报加载失败。</span>
+            <Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button>
+          </div>
+        )}
+        {data && (
+          <>
+            <dl className="grid grid-cols-2 gap-3 rounded-md bg-muted/40 p-3 sm:grid-cols-4">
+              {[
+                { label: '覆盖仓库', count: data.summary.repoCount },
+                { label: '新发 Release', count: data.summary.releaseCount },
+                { label: '活跃仓库', count: data.summary.activeRepoCount },
+                { label: '待刷新仓库', count: data.summary.staleRepoCount },
+              ].map(({ label, count }) => (
+                <div key={label}>
+                  <dt className="text-xs text-muted-foreground">{label}</dt>
+                  <dd className="text-base font-semibold tabular-nums">{count}</dd>
+                </div>
+              ))}
+            </dl>
+
+            {data.recentReleases.length > 0 && (
+              <div>
+                <h3 className="text-sm font-semibold">新发版本</h3>
+                <ul className="mt-1 divide-y text-sm">
+                  {data.recentReleases.slice(0, 8).map((release) => {
+                    const date = release.publishedAt ?? release.createdAt;
+                    return (
+                      <li key={release.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2">
+                        <a href={release.htmlUrl} target="_blank" rel="noopener noreferrer"
+                          className="break-all font-medium text-primary hover:underline">{release.tagName}</a>
+                        <Link href={`/repository/${release.repoId}`} className="break-all hover:underline">
+                          {release.repoFullName}
+                        </Link>
+                        {release.isPrerelease && <span className="rounded bg-muted px-1.5 text-xs">预发布</span>}
+                        <time dateTime={date} title={new Date(date).toLocaleString('zh-CN')}
+                          className="text-xs text-muted-foreground">
+                          {new Date(date).toLocaleDateString('zh-CN')}{release.publishedAt === null ? ' 创建' : ''}
+                        </time>
+                        <span className="text-xs text-muted-foreground">
+                          {release.sourceGroups.map(({ groupName }) => groupName).join('、')}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {data.summary.releaseCount > 8 && (
+                  <p className="text-xs text-muted-foreground">显示最近 8 条，共 {data.summary.releaseCount} 条。</p>
+                )}
+              </div>
+            )}
+
+            {data.activeRepositories.length > 0 ? (
+              <div>
+                <h3 id="digest-active-title" className="text-sm font-semibold">活跃仓库</h3>
+                <div className="mt-1 overflow-x-auto">
+                  <table aria-labelledby="digest-active-title" className="w-full text-left text-sm">
+                    <thead className="text-xs text-muted-foreground">
+                      <tr className="border-b">
+                        <th scope="col" className="py-2 pr-3">仓库</th>
+                        <th scope="col" className="py-2 pr-3">发版数 / 最新 tag</th>
+                        <th scope="col" className="whitespace-nowrap py-2 pr-3">外部 PR 占比（样本）</th>
+                        <th scope="col" className="whitespace-nowrap py-2 pr-3">开放 PR</th>
+                        <th scope="col" className="whitespace-nowrap py-2">优先级</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {data.activeRepositories.map((repo) => {
+                        const ratio = repo.recentMergedPrCount && repo.recentExternalMergedPrCount !== null
+                          ? `${Math.round(100 * repo.recentExternalMergedPrCount / repo.recentMergedPrCount)}%`
+                          : '—';
+                        return (
+                          <tr key={repo.repoId} className="tabular-nums">
+                            <td className="py-2 pr-3">
+                              <Link href={`/repository/${repo.repoId}`} className="break-all hover:underline">{repo.fullName}</Link>
+                            </td>
+                            <td className="break-all py-2 pr-3">{repo.releasesInWindowCount} / {repo.latestReleaseTag ?? '—'}</td>
+                            <td className="py-2 pr-3">{ratio}</td>
+                            <td className="py-2 pr-3">{repo.openPrCount ?? '—'}</td>
+                            <td className="py-2">{repo.priority}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">窗口内暂无发版或人工 PR 合入记录。</p>
+            )}
+
+            {data.staleRepositories.length > 0 && (
+              <details className="rounded-md border bg-muted/30 p-3 text-sm">
+                <summary className="cursor-pointer font-medium">
+                  有 {data.staleRepositories.length} 个仓库在近 {data.window.days} 天内未刷新采集，动态数据可能滞后
+                </summary>
+                <ul className="mt-2 space-y-1">
+                  {data.staleRepositories.map((repo) => (
+                    <li key={repo.repoId} className="flex flex-wrap gap-x-3 gap-y-1">
+                      <Link href={`/repository/${repo.repoId}`} className="break-all text-primary hover:underline">{repo.fullName}</Link>
+                      <span className="text-xs text-muted-foreground">
+                        {repo.lastFetchedAt ? `上次采集 ${new Date(repo.lastFetchedAt).toLocaleDateString('zh-CN')}` : '无采集时间'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function GroupsManagementPage() {
   // 分组相关状态
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
@@ -116,6 +267,7 @@ export default function GroupsManagementPage() {
   const [isDropZoneSuccess, setIsDropZoneSuccess] = useState(false);
   const dropEnterCounterRef = useRef(0);
   const { sortBy, order, setSortBy, toggleOrder } = useSortPreferences('stars', 'desc');
+  const { groups: { getActivityDigest } } = trpc.useUtils();
 
   // 获取分组树
   const {
@@ -179,6 +331,7 @@ export default function GroupsManagementPage() {
       if (editingGroupId === variables.groupId) {
         setEditingGroupId(null);
       }
+      void getActivityDigest.invalidate();
     },
   });
 
@@ -186,6 +339,7 @@ export default function GroupsManagementPage() {
     onSuccess: async () => {
       await Promise.all([
         refetchGroups(),
+        getActivityDigest.invalidate(),
         selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
       ]);
       setEditingGroupId(null);
@@ -196,6 +350,7 @@ export default function GroupsManagementPage() {
     onSuccess: async () => {
       await Promise.all([
         refetchGroups(),
+        getActivityDigest.invalidate(),
         selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
       ]);
     },
@@ -203,7 +358,7 @@ export default function GroupsManagementPage() {
 
   const reorderGroupsMutation = trpc.groups.reorderSiblings.useMutation({
     onSuccess: async () => {
-      await refetchGroups();
+      await Promise.all([refetchGroups(), getActivityDigest.invalidate()]);
     },
   });
 
@@ -213,6 +368,7 @@ export default function GroupsManagementPage() {
       await Promise.all([
         refetchGroups(),
         refetchUngroupedRepos(),
+        getActivityDigest.invalidate(),
         selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
       ]);
     },
@@ -223,6 +379,7 @@ export default function GroupsManagementPage() {
       await Promise.all([
         refetchGroups(),
         refetchUngroupedRepos(),
+        getActivityDigest.invalidate(),
         selectedGroupId !== null ? refetchSelectedGroup() : Promise.resolve(),
       ]);
     },
@@ -537,6 +694,8 @@ export default function GroupsManagementPage() {
               onCreateGroup={() => setShowCreateGroupDialog(true)}
             />
           </div>
+
+          {selectedGroupId !== null && <GroupActivityDigestCard groupId={selectedGroupId} />}
 
           <section
             aria-labelledby="repository-section-title"

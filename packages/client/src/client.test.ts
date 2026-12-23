@@ -40,6 +40,41 @@ const contributionSignals = {
 };
 
 describe("DevScope Client 新增方法", () => {
+  it("sends digest defaults and validates lossless Release IDs in the response", async () => {
+    const sourceGroups = [{ groupId: 2, groupName: "框架", isDirect: true }];
+    const release = {
+      id: "9007199254740993", repoId: 7, repoFullName: "owner/repo", tagName: "v1", name: "Release",
+      createdAt: "2026-08-19T00:00:00.000Z", publishedAt: null,
+      htmlUrl: "https://github.com/owner/repo/releases/tag/v1", isPrerelease: false, sourceGroups,
+    };
+    const digest = {
+      group: { id: 2, name: "框架", description: null, directRepoCount: 1, aggregateRepoCount: 1, includeSubgroups: true },
+      window: { days: 7, since: "2026-08-15T00:00:00.000Z", until: "2026-08-22T00:00:00.000Z" },
+      summary: {
+        repoCount: 1, releaseCount: 1, reposWithReleasesCount: 1, reposWithRecentMergedPrCount: 0,
+        activeRepoCount: 1, recentlyFetchedRepoCount: 0, staleRepoCount: 1,
+      },
+      recentReleases: [release], activeRepositories: [], staleRepositories: [],
+    };
+    const fetch = createMockFetch({ "groups.getActivityDigest": digest });
+    const client = createDevScopeClient({ baseUrl: "http://localhost:3100", fetch });
+    await expect(client.getGroupActivityDigest({ groupId: 2 })).resolves.toEqual(digest);
+    const [[url, request]] = vi.mocked(fetch).mock.calls;
+    expect(request?.method).toBe("GET");
+    expect(JSON.parse(new URL(String(url)).searchParams.get("input")!))
+      .toEqual({ 0: { groupId: 2, days: 7, includeSubgroups: true } });
+    expect(() => client.getGroupActivityDigest({ groupId: 2, days: 0 })).toThrow();
+    expect(fetch).toHaveBeenCalledOnce();
+
+    for (const id of [42, "01", "0", "-1", "1e3"]) {
+      const invalid = createClientWithMockFetch({
+        "groups.getActivityDigest": { ...digest, recentReleases: [{ ...release, id }] },
+      });
+      await expect(invalid.getGroupActivityDigest({ groupId: 2, days: 30, includeSubgroups: false }))
+        .rejects.toThrow();
+    }
+  });
+
   it("请求、查询并读取外部资源正文时校验输出", async () => {
     const client = createClientWithMockFetch({
       "externalResources.enableContent": { resourceId: 9, ingestionMode: "content", status: "not_requested", error: null, fetchedAt: null },

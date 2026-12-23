@@ -29,6 +29,7 @@ function createStubClient(): DevScopeClient {
     updateRepoNote: vi.fn().mockResolvedValue({ success: true }),
     getGroupWithMembers: vi.fn(),
     getAggregateGroupWithMembers: vi.fn(),
+    getGroupActivityDigest: vi.fn(),
     createGroup: vi.fn(),
     updateGroup: vi.fn(),
     deleteGroup: vi.fn().mockResolvedValue({ success: true }),
@@ -414,6 +415,30 @@ describe("DevScope CLI", () => {
       parentId: 9,
     });
   });
+
+  it("group digest passes its default and explicit scope and preserves Release IDs in JSON", async () => {
+    const client = createStubClient();
+    const digest = { recentReleases: [{ id: "9007199254740993" }] };
+    vi.mocked(client.getGroupActivityDigest).mockResolvedValue(digest as Awaited<ReturnType<DevScopeClient["getGroupActivityDigest"]>>);
+    const stdout = captureOutput();
+    const deps = { createClient: () => client, stdout: stdout.output };
+    expect(await runCli(["group", "digest", "7"], deps)).toBe(0);
+    expect(JSON.parse(stdout.read())).toEqual(digest);
+    expect(await runCli(["group", "digest", "7", "--days", "30", "--direct-only"], deps)).toBe(0);
+    expect(client.getGroupActivityDigest).toHaveBeenNthCalledWith(1, { groupId: 7, days: 7, includeSubgroups: true });
+    expect(client.getGroupActivityDigest).toHaveBeenNthCalledWith(2, { groupId: 7, days: 30, includeSubgroups: false });
+  });
+
+  it.each([["0"], ["7", "--days", "0"], ["7", "--days", "91"], ["7", "--days", "7.5"]])(
+    "rejects invalid group digest arguments (%j)",
+    async (...args) => {
+      const client = createStubClient();
+      expect(await runCli(["group", "digest", ...args], {
+        createClient: () => client, stdout: captureOutput().output, stderr: captureOutput().output,
+      })).toBe(2);
+      expect(client.getGroupActivityDigest).not.toHaveBeenCalled();
+    },
+  );
 
   it("group tree、aggregate-members、move 与 reorder 映射统一 Client", async () => {
     const stdout = captureOutput();

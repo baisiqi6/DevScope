@@ -21,6 +21,8 @@ import {
 } from "@devscope/shared";
 
 export { repositoryGroupSchema } from "@devscope/shared";
+export { groupActivityDigestInputSchema, groupActivityDigestSchema } from "@devscope/shared";
+export type { GroupActivityDigest, GroupActivityDigestInput } from "@devscope/shared";
 export { updateGroupSchema } from "@devscope/shared";
 export type { UpdateGroupInput } from "@devscope/shared";
 export { externalResourceContentStatusOutputSchema, externalResourceContentOutputSchema, enableExternalResourceContentOutputSchema } from "@devscope/shared";

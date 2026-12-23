@@ -185,9 +185,12 @@ describe("invite beta route registry", () => {
   it("classifies every registered procedure and rejects every disabled route before DB access", async () => {
     // The runtime procedure registry is flat, while tRPC types it as a nested record.
     const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: string } }>;
-    expect(Object.keys(procedures)).toHaveLength(76);
+    expect(Object.keys(procedures)).toHaveLength(77);
     expect(Object.keys(inviteBetaRouteRegistry).sort()).toEqual(Object.keys(procedures).sort());
-    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(75);
+    expect(Object.values(inviteBetaRouteRegistry).filter((entry) => entry.status === "admitted")).toHaveLength(76);
+    expect(inviteBetaRouteRegistry["groups.getActivityDigest"]).toEqual({
+      status: "admitted", kind: "query", auth: "authenticated",
+    });
     expect(inviteBetaRouteRegistry.updateRepoPriority).toEqual({
       status: "admitted", kind: "mutation", auth: "authenticated",
     });
@@ -346,6 +349,7 @@ describe("invite beta route registry", () => {
         expect((await app.inject(prefix + "/admin.users.__proto__")).statusCode).toBe(403);
         expect((await app.inject(prefix + "/admin.users.list")).statusCode).toBe(401);
         expect((await app.inject(prefix + "/groups.getAll")).statusCode).toBe(401);
+        expect((await app.inject(prefix + "/groups.getActivityDigest")).statusCode).toBe(401);
       }
     } finally {
       await app.close();

@@ -166,6 +166,7 @@ export const inviteBetaRouteRegistry = {
   "groups.getAll": authenticatedQuery,
   "groups.getTree": authenticatedQuery,
   "groups.getAggregateWithMembers": authenticatedQuery,
+  "groups.getActivityDigest": authenticatedQuery,
   "groups.getWithMembers": authenticatedQuery,
 
   "groups.create": authenticatedMutation,

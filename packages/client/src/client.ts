@@ -4,6 +4,8 @@ import { z } from "zod";
 import {
   analysisStatusSchema,
   aggregateGroupViewSchema,
+  groupActivityDigestInputSchema,
+  groupActivityDigestSchema,
   collectRepositoryInputSchema,
   collectionResultSchema,
   createGroupInputSchema,
@@ -38,6 +40,8 @@ import {
   moveGroupResultSchema,
   type AnalysisStatus,
   type AggregateGroupView,
+  type GroupActivityDigest,
+  type GroupActivityDigestInput,
   type CollectRepositoryInput,
   type CollectionResult,
   type CreateGroupInput,
@@ -114,6 +118,7 @@ export interface DevScopeClient {
   updateRepoNote(repoId: number, note: string): Promise<UpdateRepoNoteResult>;
   getGroupWithMembers(groupId: number): Promise<GroupWithMembers>;
   getAggregateGroupWithMembers(groupId: number): Promise<AggregateGroupView>;
+  getGroupActivityDigest(input: GroupActivityDigestInput): Promise<GroupActivityDigest>;
   createGroup(input: CreateGroupInput): Promise<CreateGroupResult>;
   updateGroup(input: UpdateGroupInput): Promise<RepositoryGroup>;
   deleteGroup(groupId: number, confirm: true): Promise<GroupMutationSuccess>;
@@ -225,6 +230,11 @@ export function createDevScopeClient(options: DevScopeClientOptions): DevScopeCl
       parseResult(
         client.query("groups.getAggregateWithMembers", { groupId }),
         aggregateGroupViewSchema,
+      ),
+    getGroupActivityDigest: (input) =>
+      parseResult(
+        client.query("groups.getActivityDigest", groupActivityDigestInputSchema.parse(input)),
+        groupActivityDigestSchema,
       ),
     createGroup: (input) => {
       const parsedInput = createGroupInputSchema.parse(input);

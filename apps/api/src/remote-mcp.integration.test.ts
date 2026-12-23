@@ -46,6 +46,7 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
   let readA: Awaited<ReturnType<typeof createPersonalAccessToken>>;
   let writeA: typeof readA;
   let readB: typeof readA;
+  const now = new Date();
 
   beforeAll(async () => {
     expect(process.env.TEST_DATABASE_ADMIN_URL).toBeDefined();
@@ -57,6 +58,7 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
 
     app = buildApiApp({
       mode: "invite-beta", db, origin, sessionPepper: pepper, oauthCallbackUrl: origin + "/api/auth/oauth/callback",
+      now: () => now,
       oauthProvider: { buildAuthorizeUrl: vi.fn(), exchangeCode: vi.fn(), fetchViewer: vi.fn() },
     });
     [a, b] = await db.insert(users).values([{ name: "Remote MCP A" }, { name: "Remote MCP B" }]).returning();
@@ -139,6 +141,35 @@ describe.skipIf(!connectionString)("Remote MCP over Fastify and isolated Postgre
         members: [{ repository: contributionSignals }],
       });
     }
+  });
+
+  it("returns a group digest with a read PAT and hides another tenant's group", async () => {
+    const [root] = await db.insert(repositoryGroups).values({ name: "Digest root", userId: b.id }).returning();
+    const [child] = await db.insert(repositoryGroups)
+      .values({ name: "Digest child", userId: b.id, parentId: root.id }).returning();
+    await db.insert(groupMembers).values({ groupId: child.id, repoId: repoB.id });
+    const id = 9007199254740995n;
+    await db.insert(releases).values({
+      repoId: repoB.id, id, tagName: "v2", name: "Release", author: "maintainer",
+      createdAt: now, publishedAt: null,
+      url: "https://api.github.com/repos/remote-mcp/b/releases/" + id,
+      htmlUrl: "https://github.com/remote-mcp/b/releases/tag/v2", assets: [],
+    });
+
+    const name = "devscope_get_group_activity_digest";
+    expect(toolData(await tool(readB.token, name, { groupId: root.id }))).toMatchObject({
+      group: { id: root.id, directRepoCount: 0, aggregateRepoCount: 1, includeSubgroups: true },
+      window: { days: 7, until: now.toISOString() },
+      summary: { releaseCount: 1, activeRepoCount: 1, staleRepoCount: 1 },
+      recentReleases: [{
+        id: id.toString(), repoId: repoB.id, publishedAt: null,
+        sourceGroups: [{ groupId: child.id, groupName: child.name, isDirect: false }],
+      }],
+    });
+    expect(toolData(await tool(readB.token, name, { groupId: root.id, days: 30, includeSubgroups: false })))
+      .toMatchObject({ window: { days: 30 }, summary: { repoCount: 0 }, recentReleases: [] });
+    expect(await tool(readA.token, name, { groupId: root.id }))
+      .toMatchObject({ isError: true, content: [{ text: "Resource not found" }] });
   });
 
   it("enforces write scope, repository ownership and revocation with PAT audit events", async () => {
